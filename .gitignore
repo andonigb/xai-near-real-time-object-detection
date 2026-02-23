@@ -201,6 +201,13 @@ cython_debug/
 .cursorignore
 .cursorindexingignore
 
+# Project artifacts (large binary outputs)
+DRISE_DMFPP_DDELETION/masks/*.npy
+DRISE_DMFPP_DDELETION/saliency_maps/*.npy
+DRISE_DMFPP_DDELETION/saliency_maps_fast/*.npy
+DRISE_DMFPP_DDELETION/results/
+DRISE_DMFPP_DDELETION/output/
+
 # Marimo
 marimo/_static/
 marimo/_lsp/

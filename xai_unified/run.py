@@ -1,0 +1,150 @@
+import argparse
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+import subprocess
+
+
+def _add_src_to_path() -> Path:
+    src_dir = Path(__file__).resolve().parent / "src"
+    sys.path.insert(0, str(src_dir))
+    existing = os.environ.get("PYTHONPATH", "")
+    os.environ["PYTHONPATH"] = str(src_dir) + (os.pathsep + existing if existing else "")
+    return src_dir
+
+
+def _run_drise(args: argparse.Namespace, src_dir: Path) -> None:
+    script = src_dir / "drise" / "scripts" / "drise_yolov8_alldetections.py"
+    data_dir = args.input or (Path("data") / "images" / "use_case")
+    model_path = args.weights or (Path("data") / "images" / "use_case" / "models" / "best.pt")
+    saliency_dir = Path("results") / "drise" / "saliency_maps"
+    mask_dir = Path("results") / "drise" / "masks"
+
+    os.makedirs(saliency_dir, exist_ok=True)
+    os.makedirs(mask_dir, exist_ok=True)
+
+    cmd = [
+        sys.executable,
+        str(script),
+        "--model_path", str(model_path),
+        "--datadir", str(data_dir) + os.sep,
+        "--labels_dir", str(data_dir) + os.sep,
+        "--saliency_map_dir", str(saliency_dir) + os.sep,
+        "--maskdir", str(mask_dir) + os.sep,
+        "--device", args.device,
+        "--model_device", args.model_device,
+        "--gpu_batch", str(args.gpu_batch),
+        "--height", str(args.height),
+        "--width", str(args.width),
+        "--conf_thre", str(args.conf_thre),
+        "--mask_type", args.mask_type,
+        "--N", str(args.N),
+        "--p1", str(args.p1),
+        "--resolution", str(args.resolution),
+        "--window_size", str(args.window_size),
+        "--num_levels", str(args.num_levels),
+        "--target_classes", args.target_classes,
+    ]
+    if args.load_masks:
+        cmd.append("--load_masks")
+
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(src_dir) + (os.pathsep + env.get("PYTHONPATH", ""))
+    subprocess.run(cmd, check=True, env=env)
+
+
+def _run_gradcampp(args: argparse.Namespace, src_dir: Path) -> None:
+    from gradcampp.YOLOv8_Explainer import yolov8_heatmap
+
+    weights = args.weights or (Path("data") / "images" / "use_case" / "models" / "best.pt")
+    input_path = Path(args.input) if args.input else (Path("data") / "images" / "use_case" / "00901.jpg")
+    output_dir = Path("results") / "gradcampp"
+    os.makedirs(output_dir, exist_ok=True)
+
+    layers = [int(x) for x in args.cam_layers.split(",") if x.strip()]
+
+    try:
+        import torch
+        device = torch.device(args.device) if isinstance(args.device, str) else args.device
+    except Exception:
+        device = args.device
+
+    cam = yolov8_heatmap(
+        weight=str(weights),
+        device=device,
+        method=args.cam_method,
+        layer=layers,
+        conf_threshold=args.cam_conf_threshold,
+        ratio=args.cam_ratio,
+        show_box=args.cam_show_box,
+        renormalize=args.cam_renormalize,
+    )
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    layers_tag = "-".join(str(x) for x in layers)
+    method_tag = args.cam_method
+
+    if input_path.is_dir():
+        images = cam(str(input_path))
+        for idx, img in enumerate(images):
+            out_name = f"gradcampp_{method_tag}_layers-{layers_tag}_{timestamp}_{idx:04d}.png"
+            out_path = output_dir / out_name
+            img.save(out_path)
+    else:
+        images = cam(str(input_path))
+        stem = input_path.stem
+        for idx, img in enumerate(images):
+            idx_tag = f"_{idx:04d}" if len(images) > 1 else ""
+            out_name = f"{stem}_{method_tag}_layers-{layers_tag}_{timestamp}{idx_tag}.png"
+            out_path = output_dir / out_name
+            img.save(out_path)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Unified XAI runner")
+    parser.add_argument("--method", choices=["drise", "gradcampp"], required=True)
+
+    parser.add_argument("--input", default=None, help="Input image or folder")
+    parser.add_argument("--weights", default=None, help="Model weights path")
+    parser.add_argument("--device", default="cuda:0")
+
+    # DRISE options
+    parser.add_argument("--model-device", dest="model_device", default="cuda:0")
+    parser.add_argument("--gpu-batch", dest="gpu_batch", type=int, default=100)
+    parser.add_argument("--height", type=int, default=480)
+    parser.add_argument("--width", type=int, default=640)
+    parser.add_argument("--conf-thre", dest="conf_thre", type=float, default=0.7)
+    parser.add_argument("--mask-type", dest="mask_type", choices=["rise", "slidingw", "mfpp"], default="rise")
+    parser.add_argument("--load-masks", dest="load_masks", action="store_true")
+    parser.add_argument("--N", type=int, default=5000)
+    parser.add_argument("--p1", type=float, default=0.25)
+    parser.add_argument("--resolution", type=int, default=8)
+    parser.add_argument("--window-size", dest="window_size", type=int, default=64)
+    parser.add_argument("--num-levels", dest="num_levels", type=int, default=5)
+    parser.add_argument("--target-classes", dest="target_classes", default="0")
+
+    # Grad-CAM++ options
+    parser.add_argument("--cam-method", dest="cam_method", default="EigenGradCAM")
+    parser.add_argument("--cam-layers", dest="cam_layers", default="12,17,21")
+    parser.add_argument("--cam-conf-threshold", dest="cam_conf_threshold", type=float, default=0.2)
+    parser.add_argument("--cam-ratio", dest="cam_ratio", type=float, default=0.02)
+    parser.add_argument("--cam-show-box", dest="cam_show_box", action="store_true")
+    parser.add_argument("--cam-renormalize", dest="cam_renormalize", action="store_true")
+
+    return parser
+
+
+def main() -> None:
+    src_dir = _add_src_to_path()
+    parser = _build_parser()
+    args = parser.parse_args()
+
+    if args.method == "drise":
+        _run_drise(args, src_dir)
+    else:
+        _run_gradcampp(args, src_dir)
+
+
+if __name__ == "__main__":
+    main()

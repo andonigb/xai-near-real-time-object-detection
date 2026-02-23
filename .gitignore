@@ -208,6 +208,13 @@ DRISE_DMFPP_DDELETION/saliency_maps_fast/*.npy
 DRISE_DMFPP_DDELETION/results/
 DRISE_DMFPP_DDELETION/output/
 
+# Unified XAI artifacts
+.venv/
+results/
+*.npy
+*.pt
+*.pth
+
 # Marimo
 marimo/_static/
 marimo/_lsp/

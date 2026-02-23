@@ -4,7 +4,7 @@ from tqdm import tqdm
 import numpy as np
 import matplotlib.pyplot as plt
 
-from metrics.utils import gkern, auc, minimal_subset,calculate_iou
+from drise.metrics.utils import gkern, auc, minimal_subset, calculate_iou
 
 # based on: https://github.com/eclique/RISE
 

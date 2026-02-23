@@ -6,9 +6,9 @@ import torchvision
 import argparse
 # import sys
 
-from xai.drise_batch import DRISEBatch
+from drise.xai.drise_batch import DRISEBatch
 
-from utils.utils import normalize_bboxes#load_and_convert_bboxes
+from drise.utils.utils import normalize_bboxes  # load_and_convert_bboxes
 import ssl
 
 ssl._create_default_https_context = ssl._create_unverified_context
@@ -22,11 +22,11 @@ parser.add_argument("--device", default='cuda:2')
 parser.add_argument("--model_device", default='cuda:2')
 parser.add_argument("--gpu_batch", type=int, default=100)
 # paths
-parser.add_argument("--model_path", default='use_case/best.pt')
-parser.add_argument("--datadir", default='use_case/')
-parser.add_argument("--labels_dir", default='use_case/')
-parser.add_argument("--saliency_map_dir", default='saliency_maps/')
-parser.add_argument("--maskdir", default='masks/')
+parser.add_argument("--model_path", default='data/images/use_case/models/best.pt')
+parser.add_argument("--datadir", default='data/images/use_case/')
+parser.add_argument("--labels_dir", default='data/images/use_case/')
+parser.add_argument("--saliency_map_dir", default='results/drise/saliency_maps/')
+parser.add_argument("--maskdir", default='results/drise/masks/')
 # data
 parser.add_argument("--img_name", default='00901')
 parser.add_argument("--height", type=int, default=480)

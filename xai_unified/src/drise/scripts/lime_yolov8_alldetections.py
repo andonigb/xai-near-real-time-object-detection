@@ -9,8 +9,8 @@ import argparse
 from lime import lime_image
 # Check segmentation algorithms: https://scikit-image.org/docs/stable/api/skimage.segmentation.html#skimage.segmentation.felzenszwalb
 from lime.wrappers.scikit_image import SegmentationAlgorithm 
-from utils.lime_utils import get_probab_class_wrapper
-from utils.utils import normalize_bboxes
+from drise.utils.lime_utils import get_probab_class_wrapper
+from drise.utils.utils import normalize_bboxes
 import ssl
 
 ssl._create_default_https_context = ssl._create_unverified_context
@@ -25,11 +25,11 @@ parser.add_argument("--device", default='cuda:1')
 parser.add_argument("--model_device", default='cuda:2')
 parser.add_argument("--gpu_batch", type=int, default=100)
 # paths
-parser.add_argument("--model_path", default='use_case/best.pt')
-parser.add_argument("--datadir", default='use_case/')
-parser.add_argument("--labels_dir", default='use_case/')
-parser.add_argument("--saliency_map_dir", default='saliency_maps/')
-parser.add_argument("--maskdir", default='masks/')
+parser.add_argument("--model_path", default='data/images/use_case/models/best.pt')
+parser.add_argument("--datadir", default='data/images/use_case/')
+parser.add_argument("--labels_dir", default='data/images/use_case/')
+parser.add_argument("--saliency_map_dir", default='results/drise/saliency_maps/')
+parser.add_argument("--maskdir", default='results/drise/masks/')
 # data
 parser.add_argument("--img_name", default='00901')
 parser.add_argument("--height", type=int, default=480)

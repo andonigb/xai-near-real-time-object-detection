@@ -8,11 +8,11 @@ import torchvision
 import csv
 import ast
 # Import your custom modules
-from metrics.deletion import CausalMetric
-from metrics.pointing_game import PointingGame
-from metrics.utils import correspond_box, minimal_subset
-from utils.utils import extract_bbox_class_and_path, scale_bbox, load_and_convert_bboxes
-from utils.plot_utils import plot_image_with_bboxes, plot_saliency_and_targetbb_on_image
+from drise.metrics.deletion import CausalMetric
+from drise.metrics.pointing_game import PointingGame
+from drise.metrics.utils import correspond_box, minimal_subset
+from drise.utils.utils import extract_bbox_class_and_path, scale_bbox, load_and_convert_bboxes
+from drise.utils.plot_utils import plot_image_with_bboxes, plot_saliency_and_targetbb_on_image
 
 def parse_args():
     parser = argparse.ArgumentParser(description='Script to evaluate saliency maps with different metrics.')

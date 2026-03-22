@@ -6,6 +6,8 @@ from shapely.geometry import Polygon
 class DRISEBatch(RISE):
     def __init__(self, model, input_size, device ='cpu', N=1000, p1=0.1, gpu_batch=100):
         super(DRISEBatch, self).__init__(model, input_size, device, N, p1, gpu_batch)
+        self.last_detector_calls = 0
+        self.last_masked_stack_size = 0
     
     def calculate_iou(self, polygon1, polygon2):
         """
@@ -37,12 +39,28 @@ class DRISEBatch(RISE):
         Collects results in a list to accommodate varying numbers of detections.
         """
         results = []  # Initialize an empty list to hold the detection results
+        self.last_masked_stack_size = int(stack.size(0))
+        chunk_detector_calls = 0
+
+        print(
+            f"[TRACE][DRISE] masked_stack_size={self.last_masked_stack_size} "
+            f"gpu_batch={self.gpu_batch}"
+        )
+
         with torch.no_grad():  # Ensure no gradients are computed
             for i in range(0, stack.size(0), self.gpu_batch):
-                # Process the batch through the model
-                batch_results = self.model(stack,verbose=False)  
+                batch_end = min(i + self.gpu_batch, stack.size(0))
+                current_batch = stack[i:batch_end]
+
+                # Process only the current masked batch through the detector.
+                batch_results = self.model(current_batch, verbose=False)
+                self.last_detector_calls += 1
+                chunk_detector_calls += 1
+
                 # Instead of concatenating, append each batch's results to the list
                 results.extend(batch_results)
+
+        print(f"[TRACE][DRISE] chunk_detector_calls={chunk_detector_calls}")
         return results
     
     def apply_masks_in_batches(self, x, masks_chunk):
@@ -146,8 +164,13 @@ class DRISEBatch(RISE):
         """
     
         _, _, H, W = x.size()
+        print(
+            f"[TRACE][DRISE] start targets={target_class_indices} "
+            f"num_masks={self.N} image_size={H}x{W}"
+        )
         
         saliency_maps = {}
+        self.last_detector_calls = 0
         contributions = []  # To keep track of all contributions for aggregation
         chunk_size = self.gpu_batch
         
@@ -179,5 +202,10 @@ class DRISEBatch(RISE):
                 H=H,W=W,
                 aggregation='sum' #sum
             )
+
+        print(
+            f"[TRACE][DRISE] completed targets={target_class_indices} "
+            f"detector_calls={self.last_detector_calls}"
+        )
         
         return saliency_maps

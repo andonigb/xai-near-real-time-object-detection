@@ -1,166 +1,265 @@
-from ultralytics import YOLO
-import os
-import numpy as np
-from PIL import Image
-import torchvision
 import argparse
-# import sys
-
-from drise.xai.drise_batch import DRISEBatch
-
-from drise.utils.utils import normalize_bboxes  # load_and_convert_bboxes
+import json
+import os
 import ssl
+from pathlib import Path
+
+import numpy as np
+import torchvision
+from PIL import Image
+from ultralytics import YOLO
+
+from drise.utils.plot_utils import (
+    build_heatmap_overlay,
+    draw_bbox_on_image,
+    format_detection_label,
+    save_rgb_image,
+)
+from drise.utils.utils import normalize_bboxes
+from drise.xai.drise_batch import DRISEBatch
 
 ssl._create_default_https_context = ssl._create_unverified_context
 
-#########################
-# Arguments
-#########################
-parser = argparse.ArgumentParser()
-# hw related
-parser.add_argument("--device", default='cuda:2')
-parser.add_argument("--model_device", default='cuda:2')
-parser.add_argument("--gpu_batch", type=int, default=100)
-# paths
-parser.add_argument("--model_path", default='data/images/use_case/models/best.pt')
-parser.add_argument("--datadir", default='data/images/use_case/')
-parser.add_argument("--labels_dir", default='data/images/use_case/')
-parser.add_argument("--saliency_map_dir", default='results/drise/saliency_maps/')
-parser.add_argument("--maskdir", default='results/drise/masks/')
-# data
-parser.add_argument("--img_name", default='00901')
-parser.add_argument("--height", type=int, default=480)
-parser.add_argument("--width", type=int, default=640)
-parser.add_argument("--conf_thre", type=float, default=0.7)
-parser.add_argument("--num_levels", type=int, default=5, help="For segmentation algorithm")
-# mask generation
-parser.add_argument("--load_masks", action='store_true')
-parser.add_argument("--mask_type", choices=['rise','slidingw','mfpp'], default='rise')
-parser.add_argument("--N", type=int, default=5000)
-parser.add_argument("--p1", type=float, default=0.25)
-parser.add_argument("--resolution", type=int, default=8)
-parser.add_argument("--window_size", type=int, default=64)
-parser.add_argument("--target_classes", default="0")
+VALID_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 
-args = parser.parse_args()
-args.target_classes = [int(cls) for cls in args.target_classes.split(',')] if args.target_classes != "" else [1]
 
-#########################
-# Define Model
-#########################
-model = YOLO(args.model_path, task='detect').to(args.model_device)
+def build_parser():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--device", default="cuda:2")
+    parser.add_argument("--model_device", default="cuda:2")
+    parser.add_argument("--gpu_batch", type=int, default=100)
 
-#########################
-# Generate Explainer Instance
-#########################
-explainer = DRISEBatch(
-    model=model, 
-    input_size=(args.height, args.width), 
-    device=args.device,
-    gpu_batch=args.gpu_batch
-)
+    parser.add_argument("--model_path", default="data/images/use_case/models/best.pt")
+    parser.add_argument("--datadir", default="data/images/use_case/")
+    parser.add_argument("--labels_dir", default="data/images/use_case/")
+    parser.add_argument("--saliency_map_dir", default="results/drise/heatmaps/")
+    parser.add_argument("--bounding_boxes_dir", default="results/drise/bounding_boxes/")
+    parser.add_argument("--metrics_dir", default="results/drise/metrics/")
+    parser.add_argument("--combined_dir", default="results/drise/combined/")
+    parser.add_argument("--maskdir", default="results/drise/cache/masks/")
 
-mask_filename = f'{args.mask_type}_n{args.N}_s{args.resolution}_p{args.p1}_{args.height}x{args.width}'
-mask_path = args.maskdir + mask_filename + '.npy'
+    parser.add_argument("--img_name", default="00901")
+    parser.add_argument("--height", type=int, default=480)
+    parser.add_argument("--width", type=int, default=640)
+    parser.add_argument("--conf_thre", type=float, default=0.7)
+    parser.add_argument("--num_levels", type=int, default=5, help="For segmentation algorithm")
 
-if args.load_masks:
-    if args.mask_type != 'mfpp':
-        explainer.load_masks(mask_path)
-        print('Masks are loaded.')
+    parser.add_argument("--load_masks", action="store_true")
+    parser.add_argument("--mask_type", choices=["rise", "slidingw", "mfpp"], default="rise")
+    parser.add_argument("--N", type=int, default=5000)
+    parser.add_argument("--p1", type=float, default=0.25)
+    parser.add_argument("--resolution", type=int, default=8)
+    parser.add_argument("--window_size", type=int, default=64)
+    parser.add_argument("--target_classes", default="0")
+    return parser
+
+
+def ensure_dir(path):
+    Path(path).mkdir(parents=True, exist_ok=True)
+
+
+def list_input_images(data_path):
+    root = Path(data_path)
+    if root.is_file():
+        return [root]
+    if not root.exists():
+        raise FileNotFoundError(f"Input path does not exist: {root}")
+    return [
+        path
+        for path in sorted(root.iterdir())
+        if path.is_file() and path.suffix.lower() in VALID_IMAGE_SUFFIXES
+    ]
+
+
+def get_model_type(model_path):
+    path = Path(model_path)
+    if path.parent.parent.name:
+        return path.parent.parent.name
+    return path.stem
+
+
+def get_mask_filename(args, img_name=None):
+    if args.mask_type == "slidingw":
+        return f"{args.mask_type}_w{args.window_size}_s{args.resolution}_{args.height}x{args.width}"
+    if args.mask_type == "mfpp":
+        if img_name is not None:
+            return f"{args.mask_type}_img{img_name}_n{args.N}_p{args.p1}_{args.height}x{args.width}"
+        return f"{args.mask_type}_n{args.N}_p{args.p1}_{args.height}x{args.width}"
+    return f"{args.mask_type}_n{args.N}_s{args.resolution}_p{args.p1}_{args.height}x{args.width}"
+
+
+def maybe_load_or_generate_masks(explainer, args, mask_filename, img_np=None):
+    mask_path = Path(args.maskdir) / f"{mask_filename}.npy"
+    should_save_cache = args.load_masks
+
+    if args.load_masks and mask_path.exists():
+        explainer.load_masks(str(mask_path))
+        print(f"Masks loaded from {mask_path}")
+        return
+
+    save_path = str(mask_path) if should_save_cache else None
+    if args.mask_type == "rise":
+        explainer.generate_masks_rise(N=args.N, s=args.resolution, p1=args.p1, savepath=save_path)
+        print("Masks generation finished")
+    elif args.mask_type == "slidingw":
+        explainer.generate_sliding_window_masks(
+            window_size=(args.window_size, args.window_size),
+            stride=args.resolution,
+            savepath=save_path,
+        )
+        print("Masks generation finished")
     else:
-        pass
-else:
-    if args.mask_type=='rise': #or not os.path.isfile(mask_file):
-        explainer.generate_masks_rise(N=args.N, s=args.resolution, p1=args.p1, savepath=mask_path)
-        print('Masks generation finished')
-    elif args.mask_type=='slidingw':
-        mask_filename = f'{args.mask_type}_w{args.window_size}_s{args.resolution}_{args.height}x{args.width}'
-        mask_path = args.maskdir + mask_filename + '.npy'
-        explainer.generate_sliding_window_masks(window_size=(args.window_size,args.window_size),resolution=args.resolution,savepath= mask_path)
-        print('Masks generation finished')
+        if img_np is None:
+            raise ValueError("MFPP requires the current image array to generate masks.")
+        explainer.generate_mask_mfpp(
+            img_np=img_np,
+            N=args.N,
+            p1=args.p1,
+            num_levels=args.num_levels,
+            savepath=save_path,
+        )
+        print("Masks MFPP generation finished")
+
+
+def build_detection_stem(img_name, model_type, mask_filename, target_class, target_norm_bbox):
+    return f"img{img_name}_m_{model_type}_d_{mask_filename}_class_{target_class}_bb_{target_norm_bbox}"
+
+
+def save_metrics(metrics_path, payload):
+    ensure_dir(Path(metrics_path).parent)
+    with open(metrics_path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2)
+
+
+def get_class_name(names, class_id):
+    if isinstance(names, dict):
+        return str(names.get(class_id, class_id))
+    if isinstance(names, (list, tuple)) and 0 <= class_id < len(names):
+        return str(names[class_id])
+    return str(class_id)
+
+
+def main():
+    args = build_parser().parse_args()
+    args.target_classes = [int(cls) for cls in args.target_classes.split(",")] if args.target_classes != "" else [1]
+
+    ensure_dir(args.saliency_map_dir)
+    ensure_dir(args.bounding_boxes_dir)
+    ensure_dir(args.metrics_dir)
+    ensure_dir(args.combined_dir)
+    ensure_dir(args.maskdir)
+
+    model = YOLO(args.model_path, task="detect").to(args.model_device)
+    explainer = DRISEBatch(
+        model=model,
+        input_size=(args.height, args.width),
+        device=args.device,
+        gpu_batch=args.gpu_batch,
+    )
+
+    preprocess = torchvision.transforms.Compose([torchvision.transforms.ToTensor()])
+    model_type = get_model_type(args.model_path)
+    input_images = list_input_images(args.datadir)
+
+    if args.mask_type != "mfpp":
+        shared_mask_filename = get_mask_filename(args)
+        maybe_load_or_generate_masks(explainer, args, shared_mask_filename)
     else:
-        print('MFPP is being used')
+        shared_mask_filename = None
 
-#########################
-# Explain & Visualize
-#########################
-# automatically takes all images in folder (or introduce here list manually)
-imgs_name = [os.path.splitext(f)[0] for f in os.listdir(args.datadir) if os.path.isfile(os.path.join(args.datadir, f))]
+    for image_path in input_images:
+        img_name = image_path.stem
+        orig_img = Image.open(image_path).convert("RGB")
+        resized_img = orig_img.resize((args.width, args.height), Image.LANCZOS)
+        img_np = np.array(resized_img)
 
-for img_name in imgs_name:
-    img_path = args.datadir + img_name + '.jpg'
-    # load image
-    orig_img = Image.open(img_path)
-    # resize (if needed)
-    resized_img = orig_img.resize((args.width, args.height), Image.LANCZOS)
-
-    # img_np = np.array(orig_img)
-    img_np = np.array(resized_img)
-
-    if args.mask_type=='mfpp':
-       
-        mask_filename = f'{args.mask_type}_img{img_name}_n{args.N}_p{args.p1}_{args.height}x{args.width}'
-        mask_path = args.maskdir + mask_filename + '.npy'
-        
-        if args.load_masks:
-            explainer.load_masks(mask_path)
-            print('Masks are loaded.')
+        if args.mask_type == "mfpp":
+            specific_mask_filename = get_mask_filename(args, img_name=img_name)
+            maybe_load_or_generate_masks(explainer, args, specific_mask_filename, img_np=img_np)
+            output_mask_filename = get_mask_filename(args)
         else:
-            explainer.generate_mask_mfpp(img_np=img_np, N=args.N, p1=args.p1, num_levels=args.num_levels, savepath= mask_path)
-            print('Masks MFPP generation finished')
-            
-        # re-name avoiding the img_name (issue regarding filename length)
-        mask_filename = f'{args.mask_type}_n{args.N}_p{args.p1}_{args.height}x{args.width}'
+            output_mask_filename = shared_mask_filename
 
-    preprocess = torchvision.transforms.Compose([
-        torchvision.transforms.ToTensor(),
-    ])
+        tensor = preprocess(resized_img).unsqueeze(0).to(args.device)
+        results = model.predict(tensor, verbose=False)
+        names = getattr(results[0], "names", getattr(model, "names", {}))
+        print(f"\nImage: {img_name}, {len(results[0].boxes)} boxes detected")
 
-    tensor = preprocess(resized_img)
-    tensor = tensor.unsqueeze(0).to(args.device)
-    
-    results = model.predict(tensor, verbose=False)
-    print(f'\n\nImage: {img_name}, {len(results[0].boxes)} boxes detected')
-    
-    for _b,box in enumerate(results[0].boxes):
-        # get conf
-        _score = float(box.conf.item())
-        
-        if _score < args.conf_thre:        
-            print(f'Image: {img_name} - Bounding Box {_b} conf {_score} too low; discarded!')
-        else:
-            # get class
-            _target_class = int(box.cls.item())
-            print(f'Image: {img_name} - Bounding Box {_b} class {_target_class} conf {_score}')
-            # bounding box info
-            bbox = box.xyxy[0].cpu().numpy()  
+        metrics_payload = {
+            "image_name": img_name,
+            "image_path": str(image_path),
+            "mask_type": args.mask_type,
+            "mask_filename": output_mask_filename,
+            "detections": [],
+        }
+
+        for det_index, box in enumerate(results[0].boxes):
+            score = float(box.conf.item())
+            if score < args.conf_thre:
+                print(f"Image: {img_name} - Bounding Box {det_index} conf {score} too low; discarded!")
+                continue
+
+            target_class = int(box.cls.item())
+            class_name = get_class_name(names, target_class)
+            label = format_detection_label(class_name, score)
+            print(f"Image: {img_name} - Bounding Box {det_index} class {target_class} conf {score}")
+
+            bbox = box.xyxy[0].cpu().numpy().tolist()
             x1, y1, x2, y2 = bbox
-            top_left_corner = (x1, y1)
-            top_right_corner = (x2, y1)
-            bottom_right_corner = (x2, y2)
-            bottom_left_corner = (x1, y2)
-            scaled_bboxes = [top_left_corner, top_right_corner, bottom_right_corner, bottom_left_corner]
-            # norm bb
-            normalized_bboxes=normalize_bboxes(
-                bboxes=[scaled_bboxes], #expects a list of lists/boxes
+            target_bbox = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+            target_norm_bbox = normalize_bboxes(
+                bboxes=[target_bbox],
                 img_height=args.height,
                 img_width=args.width,
+            )[0]
+
+            # D-RISE explains the detector's real predicted box for this class.
+            saliency = explainer(
+                x=tensor,
+                target_class_indices=[target_class],
+                target_bbox=target_bbox,
             )
 
-            # Apply XAI
-            target_bbox = scaled_bboxes
-            target_norm_bbox = normalized_bboxes[0] # only one image
-            saliency = explainer(x=tensor,
-                                target_class_indices=[_target_class], # assumes a list of targets
-                                target_bbox=target_bbox)
-            
-            # save saliency map
-            for k, v in saliency.items():
-                # ensure target directory exist
-                os.makedirs(args.saliency_map_dir, exist_ok=True)
-                # set filename/path
-                model_type = args.model_path.split(os.sep)[-3]
-                filename = f'img{img_name}_m_{model_type}_d_' + mask_filename + f'_class_{_target_class}_bb_{target_norm_bbox}.npy'
-                saliency_map_path = os.path.join(args.saliency_map_dir, filename)
-                # save it
-                np.save(saliency_map_path, v)
+            for _, saliency_map in saliency.items():
+                stem = build_detection_stem(
+                    img_name=img_name,
+                    model_type=model_type,
+                    mask_filename=output_mask_filename,
+                    target_class=target_class,
+                    target_norm_bbox=target_norm_bbox,
+                )
+                heatmap_path = Path(args.saliency_map_dir) / f"{stem}.png"
+                bbox_path = Path(args.bounding_boxes_dir) / f"{stem}_bbox.png"
+                combined_path = Path(args.combined_dir) / f"{stem}_combined.png"
+
+                # The heatmap uses the same detector input image as the combined view.
+                heatmap_image = build_heatmap_overlay(img_np, saliency_map)
+                bbox_image = draw_bbox_on_image(img_np, bbox, label=label)
+                combined_image = draw_bbox_on_image(heatmap_image, bbox, label=label)
+
+                save_rgb_image(heatmap_image, heatmap_path)
+                save_rgb_image(bbox_image, bbox_path)
+                save_rgb_image(combined_image, combined_path)
+
+                metrics_payload["detections"].append(
+                    {
+                        "detection_index": det_index,
+                        "class_id": target_class,
+                        "class_name": class_name,
+                        "confidence": score,
+                        "label": label,
+                        "bbox_xyxy": bbox,
+                        "bbox_polygon": target_bbox,
+                        "bbox_normalized": target_norm_bbox,
+                        "heatmap_path": str(heatmap_path),
+                        "bounding_box_path": str(bbox_path),
+                        "combined_image": str(combined_path),
+                    }
+                )
+
+        metrics_path = Path(args.metrics_dir) / f"img{img_name}.json"
+        save_metrics(metrics_path, metrics_payload)
+
+
+if __name__ == "__main__":
+    main()

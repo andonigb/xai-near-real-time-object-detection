@@ -39,7 +39,8 @@ class PerturbationBase(nn.Module):
         grid = grid.astype('float32')
         print('Grid shape:', grid.shape)
 
-        self.masks = np.empty((N, *self.input_size))
+        # Store masks as float32 to keep memory and cache size manageable for larger N.
+        self.masks = np.empty((N, *self.input_size), dtype='float32')
         
         # Generate masks with random shifts
         for i in tqdm(range(N), desc='Generating filters'):

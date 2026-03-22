@@ -1,5 +1,6 @@
 import matplotlib.pyplot as plt
 import numpy as np
+import cv2
 from PIL import Image
 import torch
 
@@ -147,3 +148,74 @@ def plot_saliency_and_targetbb_on_image(height, width, saliency_map, img, img_na
         plt.savefig(fname=save_to)
     plt.tight_layout()
     plt.show()
+
+
+def format_detection_label(class_name, confidence):
+    """Build a compact label for detector predictions."""
+    if confidence is None:
+        return str(class_name)
+    return f"{class_name} {confidence:.2f}"
+
+
+def save_rgb_image(image_rgb, save_to):
+    """Persist an RGB numpy image to disk."""
+    Image.fromarray(image_rgb.astype(np.uint8)).save(save_to)
+
+
+def build_heatmap_overlay(image_rgb, saliency_map, alpha=0.45):
+    """
+    Overlay a saliency heatmap on top of the detector input image.
+
+    The output keeps the same image base used for the detector, which keeps
+    the heatmap aligned with the predicted bounding box coordinates.
+    """
+    base_image = np.clip(np.asarray(image_rgb), 0, 255).astype(np.uint8)
+    saliency = np.asarray(saliency_map, dtype=np.float32)
+
+    if saliency.size == 0:
+        return base_image.copy()
+
+    saliency -= saliency.min()
+    max_value = float(saliency.max())
+    if max_value > 0:
+        saliency /= max_value
+    else:
+        return base_image.copy()
+
+    heatmap = cv2.applyColorMap((saliency * 255).astype(np.uint8), cv2.COLORMAP_JET)
+    heatmap = cv2.cvtColor(heatmap, cv2.COLOR_BGR2RGB)
+    return cv2.addWeighted(base_image, 1.0 - alpha, heatmap, alpha, 0.0)
+
+
+def draw_bbox_on_image(image_rgb, bbox_xyxy, label=None, color=(40, 220, 40), thickness=2):
+    """
+    Draw a detector bounding box and optional label on an RGB image.
+    """
+    output = np.clip(np.asarray(image_rgb), 0, 255).astype(np.uint8).copy()
+    x1, y1, x2, y2 = [int(round(value)) for value in bbox_xyxy]
+
+    x1 = max(x1, 0)
+    y1 = max(y1, 0)
+    x2 = min(x2, output.shape[1] - 1)
+    y2 = min(y2, output.shape[0] - 1)
+
+    bgr = cv2.cvtColor(output, cv2.COLOR_RGB2BGR)
+    color_bgr = (color[2], color[1], color[0])
+    cv2.rectangle(bgr, (x1, y1), (x2, y2), color_bgr, thickness)
+
+    if label:
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        font_scale = 0.55
+        font_thickness = 1
+        (text_width, text_height), baseline = cv2.getTextSize(label, font, font_scale, font_thickness)
+        text_y = y1 - 8
+        box_top = text_y - text_height - baseline - 4
+        if box_top < 0:
+            text_y = y1 + text_height + baseline + 6
+            box_top = y1
+        box_bottom = text_y + baseline + 2
+        box_right = min(x1 + text_width + 6, output.shape[1] - 1)
+        cv2.rectangle(bgr, (x1, box_top), (box_right, box_bottom), color_bgr, thickness=-1)
+        cv2.putText(bgr, label, (x1 + 3, text_y), font, font_scale, (0, 0, 0), font_thickness, cv2.LINE_AA)
+
+    return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)

@@ -1,9 +1,13 @@
 import argparse
+import json
 import os
 import sys
 from datetime import datetime
 from pathlib import Path
 import subprocess
+
+
+VALID_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 
 
 def _add_src_to_path() -> Path:
@@ -14,15 +18,43 @@ def _add_src_to_path() -> Path:
     return src_dir
 
 
+def _write_json(path: Path, payload) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def _collect_input_images(input_path: Path):
+    if input_path.is_dir():
+        return [
+            path
+            for path in sorted(input_path.iterdir())
+            if path.is_file() and path.suffix.lower() in VALID_IMAGE_SUFFIXES
+        ]
+    return [input_path]
+
+
+def _prepare_output_dirs(root: Path):
+    root.mkdir(parents=True, exist_ok=True)
+    directories = {
+        "root": root,
+        "bounding_boxes": root / "bounding_boxes",
+        "heatmaps": root / "heatmaps",
+        "metrics": root / "metrics",
+        "combined": root / "combined",
+    }
+    for key, path in directories.items():
+        if key != "root":
+            path.mkdir(parents=True, exist_ok=True)
+    return directories
+
+
 def _run_drise(args: argparse.Namespace, src_dir: Path) -> None:
     script = src_dir / "drise" / "scripts" / "drise_yolov8_alldetections.py"
     data_dir = args.input or (Path("data") / "images" / "use_case")
     model_path = args.weights or (Path("data") / "images" / "use_case" / "models" / "best.pt")
-    saliency_dir = Path("results") / "drise" / "saliency_maps"
-    mask_dir = Path("results") / "drise" / "masks"
-
-    os.makedirs(saliency_dir, exist_ok=True)
-    os.makedirs(mask_dir, exist_ok=True)
+    output_dirs = _prepare_output_dirs(Path("results") / "drise")
+    mask_dir = output_dirs["root"] / "cache" / "masks"
+    mask_dir.mkdir(parents=True, exist_ok=True)
 
     cmd = [
         sys.executable,
@@ -30,7 +62,10 @@ def _run_drise(args: argparse.Namespace, src_dir: Path) -> None:
         "--model_path", str(model_path),
         "--datadir", str(data_dir) + os.sep,
         "--labels_dir", str(data_dir) + os.sep,
-        "--saliency_map_dir", str(saliency_dir) + os.sep,
+        "--saliency_map_dir", str(output_dirs["heatmaps"]) + os.sep,
+        "--bounding_boxes_dir", str(output_dirs["bounding_boxes"]) + os.sep,
+        "--metrics_dir", str(output_dirs["metrics"]) + os.sep,
+        "--combined_dir", str(output_dirs["combined"]) + os.sep,
         "--maskdir", str(mask_dir) + os.sep,
         "--device", args.device,
         "--model_device", args.model_device,
@@ -59,10 +94,10 @@ def _run_gradcampp(args: argparse.Namespace, src_dir: Path) -> None:
 
     weights = args.weights or (Path("data") / "images" / "use_case" / "models" / "best.pt")
     input_path = Path(args.input) if args.input else (Path("data") / "images" / "use_case" / "00901.jpg")
-    output_dir = Path("results") / "gradcampp"
-    os.makedirs(output_dir, exist_ok=True)
+    output_dirs = _prepare_output_dirs(Path("results") / "gradcampp")
 
     layers = [int(x) for x in args.cam_layers.split(",") if x.strip()]
+    input_images = _collect_input_images(input_path)
 
     try:
         import torch
@@ -85,20 +120,37 @@ def _run_gradcampp(args: argparse.Namespace, src_dir: Path) -> None:
     layers_tag = "-".join(str(x) for x in layers)
     method_tag = args.cam_method
 
-    if input_path.is_dir():
-        images = cam(str(input_path))
-        for idx, img in enumerate(images):
-            out_name = f"gradcampp_{method_tag}_layers-{layers_tag}_{timestamp}_{idx:04d}.png"
-            out_path = output_dir / out_name
-            img.save(out_path)
-    else:
-        images = cam(str(input_path))
-        stem = input_path.stem
-        for idx, img in enumerate(images):
-            idx_tag = f"_{idx:04d}" if len(images) > 1 else ""
-            out_name = f"{stem}_{method_tag}_layers-{layers_tag}_{timestamp}{idx_tag}.png"
-            out_path = output_dir / out_name
-            img.save(out_path)
+    for idx, image_path in enumerate(input_images):
+        result = cam.explain_image(str(image_path))
+        if result is None:
+            continue
+
+        if input_path.is_dir():
+            base_name = f"gradcampp_{method_tag}_layers-{layers_tag}_{timestamp}_{idx:04d}"
+        else:
+            base_name = f"{image_path.stem}_{method_tag}_layers-{layers_tag}_{timestamp}"
+
+        heatmap_path = output_dirs["heatmaps"] / f"{base_name}.png"
+        bbox_path = output_dirs["bounding_boxes"] / f"{base_name}_boxes.png"
+        combined_path = output_dirs["combined"] / f"{base_name}_combined.png"
+        metrics_path = output_dirs["metrics"] / f"{base_name}.json"
+
+        result["heatmap_image"].save(heatmap_path)
+        result["bounding_boxes_image"].save(bbox_path)
+        result["combined_image"].save(combined_path)
+        _write_json(
+            metrics_path,
+            {
+                "created_at": timestamp,
+                "weights": str(weights),
+                "input": str(image_path),
+                "heatmap_image": str(heatmap_path),
+                "bounding_boxes_image": str(bbox_path),
+                "combined_image": str(combined_path),
+                "config": result["config"],
+                "metrics": result["metrics"],
+            },
+        )
 
 
 def _build_parser() -> argparse.ArgumentParser:

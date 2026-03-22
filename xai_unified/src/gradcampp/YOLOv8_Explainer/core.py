@@ -198,6 +198,44 @@ class yolov8_heatmap:
             0, 255, size=(len(model_names), 3)).astype(int)
         self.__dict__.update(locals())
 
+    def _build_detections(self, pred):
+        detections = []
+        for detection in pred:
+            detection = detection.cpu().detach().numpy()
+            class_index = int(detection[5])
+            confidence = float(detection[4])
+            detections.append(
+                {
+                    "bbox": detection[:4].tolist(),
+                    "class_id": class_index,
+                    "class_name": self.model_names[class_index],
+                    "confidence": confidence,
+                    "label": f"{self.model_names[class_index]} {confidence:.2f}",
+                }
+            )
+        return detections
+
+    def _draw_detections_on_image(self, img, detections):
+        annotated = img.copy()
+        for detection in detections:
+            annotated = self.draw_detections(
+                detection["bbox"],
+                self.colors[detection["class_id"]],
+                detection["label"],
+                annotated,
+            )
+        return annotated
+
+    def get_config_summary(self):
+        return {
+            "cam_method": self.method.__class__.__name__,
+            "cam_layers": [int(layer) for layer in self.layer],
+            "cam_conf_threshold": float(self.conf_threshold),
+            "cam_ratio": float(self.ratio),
+            "cam_show_box": bool(self.show_box),
+            "cam_renormalize": bool(self.renormalize),
+        }
+
     def post_process(self, result):
         """
         Perform non-maximum suppression on the detections and process results.
@@ -294,12 +332,13 @@ class yolov8_heatmap:
             image_float_np, renormalized_cam, use_rgb=True)
         return eigencam_image_renormalized
 
-    def process(self, img_path):
-        """Process the input image and generate CAM visualization."""
+    def explain_image(self, img_path):
+        """Process one image and return separate bbox, heatmap and combined views."""
         img = cv2.imread(img_path)
         img = letterbox(img)[0]
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         img = np.float32(img) / 255.0
+        base_image = np.uint8(img * 255)
 
         tensor = (
             torch.from_numpy(np.transpose(img, axes=[2, 0, 1]))
@@ -321,36 +360,42 @@ class yolov8_heatmap:
             conf_thres=self.conf_threshold,
             iou_thres=0.45
         )[0]
-
-        # Debugging print
+        detections = self._build_detections(pred) if len(pred) > 0 else []
 
         if self.renormalize:
-            cam_image = self.renormalize_cam(
+            heatmap_image = self.renormalize_cam(
                 pred[:, :4].cpu().detach().numpy().astype(np.int32),
                 img,
                 grayscale_cam
             )
         else:
-            cam_image = show_cam_on_image(img, grayscale_cam, use_rgb=True)
+            heatmap_image = show_cam_on_image(img, grayscale_cam, use_rgb=True)
 
-        if self.show_box and len(pred) > 0:
-            for detection in pred:
-                detection = detection.cpu().detach().numpy()
+        bounding_boxes_image = self._draw_detections_on_image(base_image, detections)
+        combined_image = self._draw_detections_on_image(heatmap_image, detections)
 
-                # Get class index and confidence
-                class_index = int(detection[5])
-                conf = detection[4]
+        return {
+            "heatmap_image": Image.fromarray(heatmap_image),
+            "bounding_boxes_image": Image.fromarray(bounding_boxes_image),
+            "combined_image": Image.fromarray(combined_image),
+            "config": self.get_config_summary(),
+            "metrics": {
+                "image_path": img_path,
+                "image_height": int(base_image.shape[0]),
+                "image_width": int(base_image.shape[1]),
+                "detector_total_detections": int(len(detections)),
+                "detections": detections,
+            },
+        }
 
-                # Draw detection
-                cam_image = self.draw_detections(
-                    detection[:4],  # Box coordinates
-                    self.colors[class_index],  # Color for this class
-                    f"{self.model_names[class_index]}",  # Label with confidence
-                    cam_image,
-                )
-
-        cam_image = Image.fromarray(cam_image)
-        return cam_image
+    def process(self, img_path):
+        """Preserve the historical callable behaviour for external use."""
+        result = self.explain_image(img_path)
+        if result is None:
+            return None
+        if self.show_box:
+            return result["combined_image"]
+        return result["heatmap_image"]
 
     def __call__(self, img_path):
         """Generate CAM visualizations for one or more images.

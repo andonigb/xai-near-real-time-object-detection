@@ -39,8 +39,8 @@ class DRISEBatch(RISE):
         results = []  # Initialize an empty list to hold the detection results
         with torch.no_grad():  # Ensure no gradients are computed
             for i in range(0, stack.size(0), self.gpu_batch):
-                # Process the batch through the model
-                batch_results = self.model(stack,verbose=False)  
+                # Process the current batch slice through the model
+                batch_results = self.model(stack[i:i + self.gpu_batch], verbose=False)
                 # Instead of concatenating, append each batch's results to the list
                 results.extend(batch_results)
         return results
@@ -125,8 +125,9 @@ class DRISEBatch(RISE):
             #     saliency_map += max_contribution
         
             # ***Normalization
-            if saliency_map.max!=0:
-                saliency_map /= saliency_map.max()
+            max_val = saliency_map.max()
+            if max_val > 0:
+                saliency_map /= max_val
         
         else:
             print("Warning: No contributions provided for aggregation.")

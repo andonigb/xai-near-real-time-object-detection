@@ -9,6 +9,11 @@ import subprocess
 
 VALID_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 
+# Directorio raíz del proyecto (donde reside este run.py).
+# Todas las rutas por defecto son relativas a este directorio,
+# de modo que el script funciona independientemente del CWD.
+_ROOT = Path(__file__).resolve().parent
+
 
 def _add_src_to_path() -> Path:
     src_dir = Path(__file__).resolve().parent / "src"
@@ -50,9 +55,9 @@ def _prepare_output_dirs(root: Path):
 
 def _run_drise(args: argparse.Namespace, src_dir: Path) -> None:
     script = src_dir / "drise" / "scripts" / "drise_yolov8_alldetections.py"
-    data_dir = args.input or (Path("data") / "images" / "use_case")
-    model_path = args.weights or (Path("data") / "images" / "use_case" / "models" / "best.pt")
-    output_dirs = _prepare_output_dirs(Path("results") / "drise")
+    data_dir = Path(args.input) if args.input else (_ROOT / "data" / "images" / "use_case")
+    model_path = Path(args.weights) if args.weights else (_ROOT / "data" / "images" / "use_case" / "models" / "best.pt")
+    output_dirs = _prepare_output_dirs(_ROOT / "results" / "drise")
     mask_dir = output_dirs["root"] / "cache" / "masks"
     mask_dir.mkdir(parents=True, exist_ok=True)
 
@@ -92,9 +97,9 @@ def _run_drise(args: argparse.Namespace, src_dir: Path) -> None:
 def _run_gradcampp(args: argparse.Namespace, src_dir: Path) -> None:
     from gradcampp.YOLOv8_Explainer import yolov8_heatmap
 
-    weights = args.weights or (Path("data") / "images" / "use_case" / "models" / "best.pt")
-    input_path = Path(args.input) if args.input else (Path("data") / "images" / "use_case" / "00901.jpg")
-    output_dirs = _prepare_output_dirs(Path("results") / "gradcampp")
+    weights = Path(args.weights) if args.weights else (_ROOT / "data" / "images" / "use_case" / "models" / "best.pt")
+    input_path = Path(args.input) if args.input else (_ROOT / "data" / "images" / "use_case" / "00901.jpg")
+    output_dirs = _prepare_output_dirs(_ROOT / "results" / "gradcampp")
 
     layers = [int(x) for x in args.cam_layers.split(",") if x.strip()]
     input_images = _collect_input_images(input_path)

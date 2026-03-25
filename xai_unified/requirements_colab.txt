@@ -1,0 +1,33 @@
+# ============================================================
+# requirements_colab.txt — dependencias mínimas para Colab
+# ============================================================
+# IMPORTANTE: PyTorch debe instalarse ANTES con la URL de CUDA:
+#   pip install torch==2.2.0 torchvision==0.17.0 \
+#       --index-url https://download.pytorch.org/whl/cu121
+#
+# Después instalar este archivo:
+#   pip install -r requirements_colab.txt
+# ============================================================
+
+# --- Crítico: versiones fijadas por compatibilidad de API ---
+ultralytics==8.0.196
+grad-cam==1.4.8
+numpy==1.26.4
+
+# --- Procesamiento de imagen ---
+# opencv-python-headless NO se incluye aqui: Colab ya trae opencv-python
+# instalado y ambos paquetes son mutuamente excluyentes. pip los trata como
+# conflicto. La version preinstalada de Colab es suficiente para este proyecto.
+Pillow
+scikit-image
+
+# --- Geometría (requerida por D-RISE) ---
+shapely
+
+# --- Utilidades ---
+tqdm
+scipy
+matplotlib
+
+# --- LIME (método alternativo, opcional) ---
+lime==0.2.0.1

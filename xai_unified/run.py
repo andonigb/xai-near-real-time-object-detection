@@ -73,6 +73,7 @@ def _run_drise(args: argparse.Namespace, src_dir: Path) -> None:
         "--metrics_dir", str(output_dirs["metrics"]) + os.sep,
         "--combined_dir", str(output_dirs["combined"]) + os.sep,
         "--maskdir", str(mask_dir) + os.sep,
+        "--arrays_dir", str(output_dirs["arrays"]) + os.sep,
         "--device", args.device,
         "--model_device", args.model_device,
         "--gpu_batch", str(args.gpu_batch),

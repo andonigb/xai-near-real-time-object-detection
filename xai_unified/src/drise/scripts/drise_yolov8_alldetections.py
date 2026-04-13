@@ -37,6 +37,7 @@ def build_parser():
     parser.add_argument("--metrics_dir", default="results/drise/metrics/")
     parser.add_argument("--combined_dir", default="results/drise/combined/")
     parser.add_argument("--maskdir", default="results/drise/cache/masks/")
+    parser.add_argument("--arrays_dir", default="results/drise/arrays/")
 
     parser.add_argument("--img_name", default="00901")
     parser.add_argument("--height", type=int, default=480)
@@ -148,6 +149,7 @@ def main():
     ensure_dir(args.metrics_dir)
     ensure_dir(args.combined_dir)
     ensure_dir(args.maskdir)
+    ensure_dir(args.arrays_dir)
 
     model = YOLO(args.model_path, task="detect").to(args.model_device)
     explainer = DRISEBatch(
@@ -240,6 +242,9 @@ def main():
                 save_rgb_image(heatmap_image, heatmap_path)
                 save_rgb_image(bbox_image, bbox_path)
                 save_rgb_image(combined_image, combined_path)
+
+                array_path = Path(args.arrays_dir) / f"{stem}.npy"
+                np.save(array_path, saliency_map)
 
                 metrics_payload["detections"].append(
                     {

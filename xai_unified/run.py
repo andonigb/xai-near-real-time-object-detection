@@ -121,28 +121,53 @@ def _run_gradcampp(args: argparse.Namespace, src_dir: Path) -> None:
         renormalize=args.cam_renormalize,
     )
 
+    cam_tag = args.cam_tag or args.cam_method
+    no_timestamp = args.no_timestamp
+    ext = f".{args.output_format}"
+    single_layer = len(layers) == 1
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     layers_tag = "-".join(str(x) for x in layers)
-    method_tag = args.cam_method
 
     for idx, image_path in enumerate(input_images):
         result = cam.explain_image(str(image_path))
         if result is None:
             continue
 
-        if input_path.is_dir():
-            base_name = f"gradcampp_{method_tag}_layers-{layers_tag}_{timestamp}_{idx:04d}"
+        if no_timestamp and single_layer:
+            base_name = f"{image_path.stem}_{cam_tag}_layer_{layers[0]}"
+        elif no_timestamp:
+            base_name = f"{image_path.stem}_{cam_tag}_layers-{layers_tag}"
+        elif input_path.is_dir():
+            base_name = f"gradcampp_{cam_tag}_layers-{layers_tag}_{timestamp}_{idx:04d}"
         else:
-            base_name = f"{image_path.stem}_{method_tag}_layers-{layers_tag}_{timestamp}"
+            base_name = f"{image_path.stem}_{cam_tag}_layers-{layers_tag}_{timestamp}"
 
-        heatmap_path = output_dirs["heatmaps"] / f"{base_name}.png"
-        bbox_path = output_dirs["bounding_boxes"] / f"{base_name}_boxes.png"
-        combined_path = output_dirs["combined"] / f"{base_name}_combined.png"
+        heatmap_path = output_dirs["heatmaps"] / f"{base_name}_saliency{ext}"
+        bbox_path = output_dirs["bounding_boxes"] / f"{base_name}_boxes{ext}"
+        combined_path = output_dirs["combined"] / f"{base_name}_combined{ext}"
         metrics_path = output_dirs["metrics"] / f"{base_name}.json"
 
         result["heatmap_image"].save(heatmap_path)
         result["bounding_boxes_image"].save(bbox_path)
-        result["combined_image"].save(combined_path)
+
+        if args.classes:
+            import cv2
+            import numpy as np
+            from PIL import Image as _Image
+            class_filter = {int(c.strip()) for c in args.classes.split(",") if c.strip()}
+            dets = [d for d in result["metrics"]["detections"] if d["class_id"] in class_filter]
+            heatmap_arr = np.array(result["heatmap_image"])
+            combined_bgr = cv2.cvtColor(heatmap_arr, cv2.COLOR_RGB2BGR)
+            for det in dets:
+                x1, y1, x2, y2 = map(int, det["bbox"])
+                color = tuple(int(c) for c in cam.colors[det["class_id"]])
+                cv2.rectangle(combined_bgr, (x1, y1), (x2, y2), color, 2)
+                cv2.putText(combined_bgr, det["label"], (x1, max(y1 - 6, 14)),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2, cv2.LINE_AA)
+            _Image.fromarray(cv2.cvtColor(combined_bgr, cv2.COLOR_BGR2RGB)).save(combined_path)
+        else:
+            result["combined_image"].save(combined_path)
+
         _write_json(
             metrics_path,
             {
@@ -188,6 +213,17 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cam-ratio", dest="cam_ratio", type=float, default=0.02)
     parser.add_argument("--cam-show-box", dest="cam_show_box", action="store_true")
     parser.add_argument("--cam-renormalize", dest="cam_renormalize", action="store_true")
+    # Output naming
+    parser.add_argument("--cam-tag", dest="cam_tag", default=None,
+                        help="Short label used in filenames (e.g. GradCAMpp)")
+    parser.add_argument("--no-timestamp", dest="no_timestamp", action="store_true",
+                        help="Omit timestamp from output filenames")
+    parser.add_argument("--output-format", dest="output_format",
+                        choices=["png", "jpg"], default="png",
+                        help="Output image format")
+    # Detection filtering
+    parser.add_argument("--classes", default=None,
+                        help="Comma-separated COCO class IDs to show in combined, e.g. 0,16")
 
     return parser
 

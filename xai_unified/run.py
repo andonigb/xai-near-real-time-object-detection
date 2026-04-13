@@ -46,6 +46,7 @@ def _prepare_output_dirs(root: Path):
         "heatmaps": root / "heatmaps",
         "metrics": root / "metrics",
         "combined": root / "combined",
+        "arrays": root / "arrays",
     }
     for key, path in directories.items():
         if key != "root":

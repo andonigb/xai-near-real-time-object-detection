@@ -378,6 +378,7 @@ class yolov8_heatmap:
             "heatmap_image": Image.fromarray(heatmap_image),
             "bounding_boxes_image": Image.fromarray(bounding_boxes_image),
             "combined_image": Image.fromarray(combined_image),
+            "grayscale_cam": grayscale_cam,   # float32 (H, W), salida cruda del método CAM
             "config": self.get_config_summary(),
             "metrics": {
                 "image_path": img_path,

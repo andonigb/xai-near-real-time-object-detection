@@ -130,8 +130,16 @@ def _run_gradcampp(args: argparse.Namespace, src_dir: Path) -> None:
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     layers_tag = "-".join(str(x) for x in layers)
 
+    import time as _time
+    import numpy as np
+    import cv2
+    from PIL import Image as _Image
+
     for idx, image_path in enumerate(input_images):
+        _t0 = _time.perf_counter()
         result = cam.explain_image(str(image_path))
+        execution_time = _time.perf_counter() - _t0
+
         if result is None:
             continue
 
@@ -147,15 +155,13 @@ def _run_gradcampp(args: argparse.Namespace, src_dir: Path) -> None:
         heatmap_path = output_dirs["heatmaps"] / f"{base_name}_saliency{ext}"
         bbox_path = output_dirs["bounding_boxes"] / f"{base_name}_boxes{ext}"
         combined_path = output_dirs["combined"] / f"{base_name}_combined{ext}"
+        arrays_path = output_dirs["arrays"] / f"{base_name}.npy"
         metrics_path = output_dirs["metrics"] / f"{base_name}.json"
 
         result["heatmap_image"].save(heatmap_path)
         result["bounding_boxes_image"].save(bbox_path)
 
         if args.classes:
-            import cv2
-            import numpy as np
-            from PIL import Image as _Image
             class_filter = {int(c.strip()) for c in args.classes.split(",") if c.strip()}
             dets = [d for d in result["metrics"]["detections"] if d["class_id"] in class_filter]
             heatmap_arr = np.array(result["heatmap_image"])
@@ -170,6 +176,22 @@ def _run_gradcampp(args: argparse.Namespace, src_dir: Path) -> None:
         else:
             result["combined_image"].save(combined_path)
 
+        # Guardar array crudo y calcular estadísticas
+        grayscale = result.get("grayscale_cam")
+        if grayscale is not None:
+            np.save(arrays_path, grayscale)
+            heatmap_stats = {
+                "heatmap_shape": list(grayscale.shape),
+                "heatmap_min": float(grayscale.min()),
+                "heatmap_max": float(grayscale.max()),
+                "heatmap_normalized": bool(
+                    float(grayscale.min()) >= 0.0 and float(grayscale.max()) <= 1.0
+                ),
+                "execution_time_seconds": round(execution_time, 4),
+            }
+        else:
+            heatmap_stats = {"execution_time_seconds": round(execution_time, 4)}
+
         _write_json(
             metrics_path,
             {
@@ -179,8 +201,10 @@ def _run_gradcampp(args: argparse.Namespace, src_dir: Path) -> None:
                 "heatmap_image": str(heatmap_path),
                 "bounding_boxes_image": str(bbox_path),
                 "combined_image": str(combined_path),
+                "arrays_path": str(arrays_path),
                 "config": result["config"],
                 "metrics": result["metrics"],
+                "heatmap_stats": heatmap_stats,
             },
         )
 

@@ -164,6 +164,8 @@ def _run_gradcampp(args: argparse.Namespace, src_dir: Path) -> None:
         if args.classes:
             class_filter = {int(c.strip()) for c in args.classes.split(",") if c.strip()}
             dets = [d for d in result["metrics"]["detections"] if d["class_id"] in class_filter]
+            if args.max_det is not None:
+                dets = sorted(dets, key=lambda d: d["confidence"], reverse=True)[:args.max_det]
             heatmap_arr = np.array(result["heatmap_image"])
             combined_bgr = cv2.cvtColor(heatmap_arr, cv2.COLOR_RGB2BGR)
             for det in dets:
@@ -250,6 +252,8 @@ def _build_parser() -> argparse.ArgumentParser:
     # Detection filtering
     parser.add_argument("--classes", default=None,
                         help="Comma-separated COCO class IDs to show in combined, e.g. 0,16")
+    parser.add_argument("--max-det", dest="max_det", type=int, default=None,
+                        help="Max detections drawn in combined (highest confidence first)")
 
     return parser
 

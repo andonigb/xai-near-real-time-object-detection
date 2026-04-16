@@ -219,3 +219,8 @@ results/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# Local-only / sensitive files
+.claude/
+Token_Colab.txt
+xai_unified/data/images/dataset/video_dataset.mp4

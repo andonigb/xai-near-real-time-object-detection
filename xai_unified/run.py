@@ -47,6 +47,7 @@ def _prepare_output_dirs(root: Path):
         "metrics": root / "metrics",
         "combined": root / "combined",
         "arrays": root / "arrays",
+        "unified_jpg": root / "unified_jpg",
     }
     for key, path in directories.items():
         if key != "root":
@@ -74,6 +75,7 @@ def _run_drise(args: argparse.Namespace, src_dir: Path) -> None:
         "--combined_dir", str(output_dirs["combined"]) + os.sep,
         "--maskdir", str(mask_dir) + os.sep,
         "--arrays_dir", str(output_dirs["arrays"]) + os.sep,
+        "--unified_dir", str(output_dirs["unified_jpg"]) + os.sep,
         "--device", args.device,
         "--model_device", args.model_device,
         "--gpu_batch", str(args.gpu_batch),

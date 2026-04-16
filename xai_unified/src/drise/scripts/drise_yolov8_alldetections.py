@@ -38,6 +38,7 @@ def build_parser():
     parser.add_argument("--combined_dir", default="results/drise/combined/")
     parser.add_argument("--maskdir", default="results/drise/cache/masks/")
     parser.add_argument("--arrays_dir", default="results/drise/arrays/")
+    parser.add_argument("--unified_dir", default="results/drise/unified_jpg/")
 
     parser.add_argument("--img_name", default="00901")
     parser.add_argument("--height", type=int, default=480)
@@ -122,8 +123,16 @@ def maybe_load_or_generate_masks(explainer, args, mask_filename, img_np=None):
         print("Masks MFPP generation finished")
 
 
-def build_detection_stem(img_name, model_type, mask_filename, target_class, target_norm_bbox):
-    return f"img{img_name}_m_{model_type}_d_{mask_filename}_class_{target_class}_bb_{target_norm_bbox}"
+def _normalize_frame_name(name):
+    """Garantiza prefijo 'frame_' exactamente una vez."""
+    if name.startswith("frame_"):
+        return name
+    return f"frame_{name}"
+
+
+def build_detection_stem(img_name, N, height, width, target_class, valid_det_index):
+    frame = _normalize_frame_name(img_name)
+    return f"{frame}_drise_n{N}_{height}x{width}_class{target_class}_det-{valid_det_index:02d}"
 
 
 def save_metrics(metrics_path, payload):
@@ -150,6 +159,7 @@ def main():
     ensure_dir(args.combined_dir)
     ensure_dir(args.maskdir)
     ensure_dir(args.arrays_dir)
+    ensure_dir(args.unified_dir)
 
     model = YOLO(args.model_path, task="detect").to(args.model_device)
     explainer = DRISEBatch(
@@ -160,7 +170,6 @@ def main():
     )
 
     preprocess = torchvision.transforms.Compose([torchvision.transforms.ToTensor()])
-    model_type = get_model_type(args.model_path)
     input_images = list_input_images(args.datadir)
 
     if args.mask_type != "mfpp":
@@ -195,6 +204,10 @@ def main():
             "detections": [],
         }
 
+        valid_det_count = 0
+        all_saliency_maps = []
+        all_bbox_labels = []
+
         for det_index, box in enumerate(results[0].boxes):
             score = float(box.conf.item())
             if score < args.conf_thre:
@@ -215,6 +228,8 @@ def main():
                 img_width=args.width,
             )[0]
 
+            valid_det_count += 1
+
             # D-RISE explains the detector's real predicted box for this class.
             saliency = explainer(
                 x=tensor,
@@ -225,14 +240,16 @@ def main():
             for _, saliency_map in saliency.items():
                 stem = build_detection_stem(
                     img_name=img_name,
-                    model_type=model_type,
-                    mask_filename=output_mask_filename,
+                    N=args.N,
+                    height=args.height,
+                    width=args.width,
                     target_class=target_class,
-                    target_norm_bbox=target_norm_bbox,
+                    valid_det_index=valid_det_count,
                 )
-                heatmap_path = Path(args.saliency_map_dir) / f"{stem}.png"
-                bbox_path = Path(args.bounding_boxes_dir) / f"{stem}_bbox.png"
-                combined_path = Path(args.combined_dir) / f"{stem}_combined.png"
+                # .jpg solo para salidas visuales; .npy y .json no cambian
+                heatmap_path = Path(args.saliency_map_dir) / f"{stem}.jpg"
+                bbox_path = Path(args.bounding_boxes_dir) / f"{stem}_bbox.jpg"
+                combined_path = Path(args.combined_dir) / f"{stem}_combined.jpg"
 
                 # The heatmap uses the same detector input image as the combined view.
                 heatmap_image = build_heatmap_overlay(img_np, saliency_map)
@@ -246,6 +263,9 @@ def main():
                 array_path = Path(args.arrays_dir) / f"{stem}.npy"
                 np.save(array_path, saliency_map)
 
+                all_saliency_maps.append(saliency_map)
+                all_bbox_labels.append((bbox, label))
+
                 metrics_payload["detections"].append(
                     {
                         "detection_index": det_index,
@@ -256,13 +276,27 @@ def main():
                         "bbox_xyxy": bbox,
                         "bbox_polygon": target_bbox,
                         "bbox_normalized": target_norm_bbox,
+                        "npy_stem": stem,
                         "heatmap_path": str(heatmap_path),
                         "bounding_box_path": str(bbox_path),
                         "combined_image": str(combined_path),
                     }
                 )
 
-        metrics_path = Path(args.metrics_dir) / f"img{img_name}.json"
+        # --- Salida visual unificada por frame (NO analitica) ---
+        if all_saliency_maps:
+            unified_saliency = np.maximum.reduce(all_saliency_maps)
+            unified_overlay = build_heatmap_overlay(img_np, unified_saliency)
+            for bbox_xyxy, lbl in all_bbox_labels:
+                unified_overlay = draw_bbox_on_image(unified_overlay, bbox_xyxy, label=lbl)
+            frame_tag = _normalize_frame_name(img_name)
+            unified_stem = f"{frame_tag}_drise_n{args.N}_{args.height}x{args.width}_combined_all"
+            unified_path = Path(args.unified_dir) / f"{unified_stem}.jpg"
+            save_rgb_image(unified_overlay, unified_path)
+            print(f"Unified frame saved: {unified_path}")
+
+        frame_tag = _normalize_frame_name(img_name)
+        metrics_path = Path(args.metrics_dir) / f"{frame_tag}_drise_n{args.N}_{args.height}x{args.width}.json"
         save_metrics(metrics_path, metrics_payload)
 
 

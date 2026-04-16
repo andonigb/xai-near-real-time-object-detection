@@ -214,17 +214,22 @@ def _extract_model_from_drise_npy(path):
     return match.group(1) if match else ""
 
 
-def _find_drise_npy_candidates(json_stem, class_id, npy_items):
-    """Lista de .npy cuyo stem empieza por `{json_stem}_` y contiene `_class_{cid}_`.
+def _find_drise_npy_candidates(json_stem, class_id, npy_items, npy_stem=None):
+    """Busca .npy correspondiente a una deteccion D-RISE.
 
-    TODO (cuando haya datos D-RISE reales): cerrar ambiguedad con >=2
-    candidatos parseando el token `bb_{norm_bbox}` del stem y comparandolo
-    con `det["bbox_normalized"]`. El formato string exacto del token no es
-    verificable sin datos, asi que de momento la ambiguedad se marca como
-    fila NaN (ver _process_drise_json).
+    Via primaria: matching exacto por ``npy_stem`` (campo guardado en el JSON
+    desde la version con naming ``frame_*``).  Solo si ``npy_stem`` no esta
+    disponible (JSONs antiguos) se recurre al fallback por prefijo + needle.
     """
+    # Matching exacto si el JSON proporciona npy_stem
+    if npy_stem:
+        exact = [path for (stem, path) in npy_items if stem == npy_stem]
+        if exact:
+            return sorted(exact)
+
+    # Fallback: prefix + needle (backward compat con JSONs sin npy_stem)
     prefix = f"{json_stem}_"
-    needle = f"_class_{class_id}_"
+    needle = f"_class{class_id}_"
     out = [path for (stem, path) in npy_items if stem.startswith(prefix) and needle in stem]
     return sorted(out)
 
@@ -347,7 +352,8 @@ def _process_drise_json(json_path, payload, npy_items, classes, topk_pct, mask_m
         # coords. NO verificado con datos reales; auto-check mas abajo.
         bbox = det.get("bbox_xyxy") or det.get("bbox")
 
-        candidates = _find_drise_npy_candidates(json_path.stem, cid, npy_items)
+        npy_stem = det.get("npy_stem")
+        candidates = _find_drise_npy_candidates(json_path.stem, cid, npy_items, npy_stem=npy_stem)
 
         obs = ["no execution_time_seconds in drise json"]
         if eff_mode == "target":

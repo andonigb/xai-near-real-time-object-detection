@@ -174,6 +174,31 @@ Para descargar desde Colab: panel lateral **Files** → clic derecho en la carpe
 
 ---
 
+## Selección de frames diversos (PCA + K-means)
+
+Script independiente del pipeline CAM/D-RISE para seleccionar 30 frames
+visualmente diversos por dataset usando embeddings ResNet50 + farthest-first
+traversal. No requiere pesos `.pt` ni interacción manual.
+
+```bash
+# Clonar repositorio
+git clone https://github.com/TU_USUARIO/TFG-INFOR.git /content/TFG-INFOR
+cd /content/TFG-INFOR/xai_unified
+
+# Instalar dependencias necesarias
+pip install torch torchvision scikit-learn pandas openpyxl matplotlib pillow
+
+# Ejecutar selección de frames representativos/diversos
+python scripts/select_representative_frames.py
+```
+
+Entradas esperadas: `data/images/dataset_1/`, `data/images/dataset_2/`.
+Salidas en `data/images/`: `selected_dataset_*/`, `pca_kmeans_*.xlsx`,
+`pca_kmeans_*.png`, `elbow_*.png`, `k_analysis_*.xlsx`. Usa GPU si está
+disponible; si no, CPU automáticamente.
+
+---
+
 ## Notas y limitaciones conocidas
 
 | Aspecto | Detalle |

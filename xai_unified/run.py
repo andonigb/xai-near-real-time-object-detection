@@ -98,6 +98,22 @@ def _run_drise(args: argparse.Namespace, src_dir: Path) -> None:
     subprocess.run(cmd, check=True, env=env)
 
 
+def _apply_class_policy(items):
+    """items: iterable de dicts con 'class_id' y 'confidence'.
+    Política: top 1 dog (16) + top 1 person (0) + top 2 cars (2),
+    ordenados dog, person, cars-desc. Otras clases se descartan."""
+    by_class = {}
+    for it in items:
+        by_class.setdefault(it["class_id"], []).append(it)
+    kept = []
+    for cid in (16, 0):
+        if cid in by_class:
+            kept.append(max(by_class[cid], key=lambda d: d["confidence"]))
+    if 2 in by_class:
+        kept.extend(sorted(by_class[2], key=lambda d: d["confidence"], reverse=True)[:2])
+    return kept
+
+
 def _run_gradcampp(args: argparse.Namespace, src_dir: Path) -> None:
     from gradcampp.YOLOv8_Explainer import yolov8_heatmap
 
@@ -161,24 +177,48 @@ def _run_gradcampp(args: argparse.Namespace, src_dir: Path) -> None:
         metrics_path = output_dirs["metrics"] / f"{base_name}.json"
 
         result["heatmap_image"].save(heatmap_path)
-        result["bounding_boxes_image"].save(bbox_path)
 
+        # Pre-filtros opcionales (se respetan si el usuario los pasa)
+        all_dets = list(result["metrics"]["detections"])
+        n_before = len(all_dets)
+        pre = all_dets
         if args.classes:
             class_filter = {int(c.strip()) for c in args.classes.split(",") if c.strip()}
-            dets = [d for d in result["metrics"]["detections"] if d["class_id"] in class_filter]
-            if args.max_det is not None:
-                dets = sorted(dets, key=lambda d: d["confidence"], reverse=True)[:args.max_det]
-            heatmap_arr = np.array(result["heatmap_image"])
-            combined_bgr = cv2.cvtColor(heatmap_arr, cv2.COLOR_RGB2BGR)
-            for det in dets:
-                x1, y1, x2, y2 = map(int, det["bbox"])
-                color = tuple(int(c) for c in cam.colors[det["class_id"]])
-                cv2.rectangle(combined_bgr, (x1, y1), (x2, y2), color, 2)
-                cv2.putText(combined_bgr, det["label"], (x1, max(y1 - 6, 14)),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2, cv2.LINE_AA)
-            _Image.fromarray(cv2.cvtColor(combined_bgr, cv2.COLOR_BGR2RGB)).save(combined_path)
-        else:
-            result["combined_image"].save(combined_path)
+            pre = [d for d in pre if d["class_id"] in class_filter]
+        # Política fija: top1 dog + top1 person + top2 cars
+        dets = _apply_class_policy(pre)
+        if args.max_det is not None:
+            dets = dets[:args.max_det]
+        result["metrics"]["detections"] = dets
+
+        summary = ", ".join(f"{d.get('class_name', d['class_id'])}@{d['confidence']:.2f}" for d in dets)
+        print(f"[CAM] {image_path.stem}: {n_before} dets -> {len(dets)} kept ({summary})")
+
+        # Redibujar bounding_boxes con la lista filtrada
+        bbox_arr = np.array(result["bounding_boxes_image"].convert("RGB"))
+        # Recuperar imagen original (sin cajas) a partir del heatmap_image dimensiones
+        # En su lugar, partimos de la imagen original cargada y redimensionada igual
+        base_img = np.array(_Image.open(image_path).convert("RGB").resize(
+            (bbox_arr.shape[1], bbox_arr.shape[0]), _Image.BILINEAR))
+        bbox_bgr = cv2.cvtColor(base_img, cv2.COLOR_RGB2BGR)
+        for det in dets:
+            x1, y1, x2, y2 = map(int, det["bbox"])
+            color = tuple(int(c) for c in cam.colors[det["class_id"]])
+            cv2.rectangle(bbox_bgr, (x1, y1), (x2, y2), color, 2)
+            cv2.putText(bbox_bgr, det["label"], (x1, max(y1 - 6, 14)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2, cv2.LINE_AA)
+        _Image.fromarray(cv2.cvtColor(bbox_bgr, cv2.COLOR_BGR2RGB)).save(bbox_path)
+
+        # Redibujar combined sobre el heatmap con la lista filtrada
+        heatmap_arr = np.array(result["heatmap_image"])
+        combined_bgr = cv2.cvtColor(heatmap_arr, cv2.COLOR_RGB2BGR)
+        for det in dets:
+            x1, y1, x2, y2 = map(int, det["bbox"])
+            color = tuple(int(c) for c in cam.colors[det["class_id"]])
+            cv2.rectangle(combined_bgr, (x1, y1), (x2, y2), color, 2)
+            cv2.putText(combined_bgr, det["label"], (x1, max(y1 - 6, 14)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2, cv2.LINE_AA)
+        _Image.fromarray(cv2.cvtColor(combined_bgr, cv2.COLOR_BGR2RGB)).save(combined_path)
 
         # Guardar array crudo y calcular estadísticas
         grayscale = result.get("grayscale_cam")

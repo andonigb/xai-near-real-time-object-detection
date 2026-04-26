@@ -141,6 +141,22 @@ def save_metrics(metrics_path, payload):
         json.dump(payload, handle, indent=2)
 
 
+def _apply_class_policy(items):
+    """items: iterable de dicts con 'class_id' y 'confidence'.
+    Política: top 1 dog (16) + top 1 person (0) + top 2 cars (2),
+    ordenados dog, person, cars-desc. Otras clases se descartan."""
+    by_class = {}
+    for it in items:
+        by_class.setdefault(it["class_id"], []).append(it)
+    kept = []
+    for cid in (16, 0):
+        if cid in by_class:
+            kept.append(max(by_class[cid], key=lambda d: d["confidence"]))
+    if 2 in by_class:
+        kept.extend(sorted(by_class[2], key=lambda d: d["confidence"], reverse=True)[:2])
+    return kept
+
+
 def get_class_name(names, class_id):
     if isinstance(names, dict):
         return str(names.get(class_id, class_id))
@@ -194,7 +210,23 @@ def main():
         tensor = preprocess(resized_img).unsqueeze(0).to(args.device)
         results = model.predict(tensor, verbose=False)
         names = getattr(results[0], "names", getattr(model, "names", {}))
-        print(f"\nImage: {img_name}, {len(results[0].boxes)} boxes detected")
+
+        # Pre-filtrado: target_classes + conf_thre, antes de aplicar la política.
+        cands = []
+        for det_index, box in enumerate(results[0].boxes):
+            score = float(box.conf.item())
+            cid = int(box.cls.item())
+            if cid not in args.target_classes:
+                continue
+            if score < args.conf_thre:
+                continue
+            cands.append({"class_id": cid, "confidence": score, "_box": box, "_idx": det_index})
+
+        kept = _apply_class_policy(cands)
+        summary = ", ".join(
+            f"{get_class_name(names, k['class_id'])}@{k['confidence']:.2f}" for k in kept
+        )
+        print(f"\nImage: {img_name}, {len(results[0].boxes)} dets -> {len(kept)} kept ({summary})")
 
         metrics_payload = {
             "image_name": img_name,
@@ -208,16 +240,13 @@ def main():
         all_saliency_maps = []
         all_bbox_labels = []
 
-        for det_index, box in enumerate(results[0].boxes):
-            score = float(box.conf.item())
-            if score < args.conf_thre:
-                print(f"Image: {img_name} - Bounding Box {det_index} conf {score} too low; discarded!")
-                continue
-
-            target_class = int(box.cls.item())
+        for cand in kept:
+            box = cand["_box"]
+            det_index = cand["_idx"]
+            score = cand["confidence"]
+            target_class = cand["class_id"]
             class_name = get_class_name(names, target_class)
             label = format_detection_label(class_name, score)
-            print(f"Image: {img_name} - Bounding Box {det_index} class {target_class} conf {score}")
 
             bbox = box.xyxy[0].cpu().numpy().tolist()
             x1, y1, x2, y2 = bbox

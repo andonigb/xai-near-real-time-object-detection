@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 import subprocess
@@ -13,6 +14,8 @@ VALID_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 # Todas las rutas por defecto son relativas a este directorio,
 # de modo que el script funciona independientemente del CWD.
 _ROOT = Path(__file__).resolve().parent
+XAI_ROOT = _ROOT
+RESULTS = _ROOT / "results"
 
 
 def _add_src_to_path() -> Path:
@@ -55,9 +58,60 @@ def _prepare_output_dirs(root: Path):
     return directories
 
 
+def _run_cmd(cmd: list[str]) -> tuple[int, float]:
+    t0 = time.perf_counter()
+
+    proc = subprocess.run(
+        cmd,
+        cwd=str(XAI_ROOT),
+        text=True,
+        capture_output=True,
+    )
+
+    elapsed = time.perf_counter() - t0
+
+    if proc.returncode != 0:
+        print("\n[COMANDO FALLIDO]")
+        print(" ".join(cmd))
+
+        print("\n[STDOUT]")
+        print(proc.stdout if proc.stdout else "(vacío)")
+
+        print("\n[STDERR]")
+        print(proc.stderr if proc.stderr else "(vacío)")
+
+    return proc.returncode, elapsed
+
+
+def _debug_drise_outputs() -> None:
+    print("\n[DEBUG results/drise]")
+
+    for sub in [
+        "heatmaps",
+        "bounding_boxes",
+        "combined",
+        "metrics",
+        "arrays",
+        "unified_jpg",
+        "cache",
+    ]:
+        p = RESULTS / "drise" / sub
+
+        if not p.exists():
+            print(f" - {sub}: NO EXISTE")
+            continue
+
+        files = sorted(f for f in p.rglob("*") if f.is_file())
+        print(f" - {sub}: {len(files)} archivos")
+
+        for f in files[:10]:
+            print(f"     {f.relative_to(RESULTS / 'drise')}")
+
+
 def _run_drise(args: argparse.Namespace, src_dir: Path) -> None:
     script = src_dir / "drise" / "scripts" / "drise_yolov8_alldetections.py"
     data_dir = Path(args.input) if args.input else (_ROOT / "data" / "images" / "use_case")
+    data_dir_arg = str(data_dir) + (os.sep if data_dir.is_dir() else "")
     model_path = Path(args.weights) if args.weights else (_ROOT / "data" / "images" / "use_case" / "models" / "best.pt")
     output_dirs = _prepare_output_dirs(_ROOT / "results" / "drise")
     mask_dir = output_dirs["root"] / "cache" / "masks"
@@ -67,8 +121,8 @@ def _run_drise(args: argparse.Namespace, src_dir: Path) -> None:
         sys.executable,
         str(script),
         "--model_path", str(model_path),
-        "--datadir", str(data_dir) + os.sep,
-        "--labels_dir", str(data_dir) + os.sep,
+        "--datadir", data_dir_arg,
+        "--labels_dir", data_dir_arg,
         "--saliency_map_dir", str(output_dirs["heatmaps"]) + os.sep,
         "--bounding_boxes_dir", str(output_dirs["bounding_boxes"]) + os.sep,
         "--metrics_dir", str(output_dirs["metrics"]) + os.sep,
@@ -93,9 +147,13 @@ def _run_drise(args: argparse.Namespace, src_dir: Path) -> None:
     if args.load_masks:
         cmd.append("--load_masks")
 
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(src_dir) + (os.pathsep + env.get("PYTHONPATH", ""))
-    subprocess.run(cmd, check=True, env=env)
+    rc, elapsed = _run_cmd(cmd)
+
+    _debug_drise_outputs()
+
+    if rc != 0:
+        print(f" [ERROR] returncode={rc}. No se guarda en Drive.")
+        raise SystemExit(rc)
 
 
 def _apply_class_policy(items):

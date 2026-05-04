@@ -102,6 +102,7 @@ COLUMNS = [
     "activation_inside_bbox_ratio",
     "inside_outside_mean_ratio",
     "top10_inside_bbox_ratio",
+    "deletion_score",
     "execution_time_seconds",
     "n_bboxes_used",
     "n_detections_total",
@@ -110,6 +111,19 @@ COLUMNS = [
     "npy_file",
     "json_file",
 ]
+
+# Umbrales para robustez numerica de las metricas.
+# EPS_SUM: suma total del heatmap por debajo de la cual la activacion se
+#   considera nula y los ratios no se pueden calcular de forma fiable.
+# EPS_MEAN_FLOOR: piso absoluto para el denominador de inside/outside.
+# EPS_MEAN_REL : fraccion de la escala (max|mean_in|, |mean_out|) por debajo
+#   de la cual el denominador se considera demasiado pequeno.
+# MAX_RATIO: cap superior aceptable para inside_outside_mean_ratio. Por
+#   encima de este valor el ratio es indistinguible de un fallo numerico.
+EPS_SUM = 1e-12
+EPS_MEAN_FLOOR = 1e-9
+EPS_MEAN_REL = 1e-6
+MAX_RATIO = 1e4
 
 _METRIC_KEYS = (
     "activation_inside_bbox_ratio",
@@ -127,59 +141,134 @@ _DRISE_NPY_MODEL_RE = re.compile(r"_m_(.+?)_d_")
 # ---------------------------------------------------------------------------
 
 def _build_bbox_mask(bboxes, shape):
-    """Mascara binaria (H, W) uniendo bboxes xyxy. Devuelve (mask, n_usadas)."""
+    """Mascara binaria (H, W) uniendo bboxes xyxy.
+
+    Devuelve (mask, n_usadas, obs_list). obs_list contiene observaciones
+    sobre clipping y bboxes invalidas (se anaden a la columna observations).
+    """
     h, w = shape
     mask = np.zeros(shape, dtype=bool)
     n_used = 0
+    n_invalid = 0
+    any_clipped = False
     for x1, y1, x2, y2 in bboxes:
-        x1 = max(0, int(np.floor(x1)))
-        y1 = max(0, int(np.floor(y1)))
-        x2 = min(w, int(np.ceil(x2)))
-        y2 = min(h, int(np.ceil(y2)))
-        if x2 > x1 and y2 > y1:
-            mask[y1:y2, x1:x2] = True
+        # Detectar si la bbox original cae fuera de la imagen antes de clip.
+        if x1 < 0 or y1 < 0 or x2 > w or y2 > h:
+            any_clipped = True
+        x1c = max(0, int(np.floor(x1)))
+        y1c = max(0, int(np.floor(y1)))
+        x2c = min(w, int(np.ceil(x2)))
+        y2c = min(h, int(np.ceil(y2)))
+        if x2c > x1c and y2c > y1c:
+            mask[y1c:y2c, x1c:x2c] = True
             n_used += 1
-    return mask, n_used
+        else:
+            n_invalid += 1
+
+    obs = []
+    if any_clipped:
+        obs.append("bbox_clipped_to_image")
+    if n_invalid > 0:
+        obs.append("invalid_bbox_skipped")
+    return mask, n_used, obs
 
 
 def _compute_metrics(heatmap, mask, topk_pct):
-    """Calcula las 3 metricas de localizacion sobre el heatmap dado una mascara."""
+    """Calcula las 3 metricas de localizacion sobre el heatmap dado una mascara.
+
+    Devuelve (dict_de_metricas, obs_list). Cuando una metrica no se puede
+    calcular de forma fiable, se devuelve NaN y se anade una observacion
+    en obs_list. Nunca se devuelven valores absurdamente grandes (Inf o
+    ratios > MAX_RATIO se substituyen por NaN con observacion).
+    """
+    nan_metrics = {
+        "activation_inside_bbox_ratio": float("nan"),
+        "inside_outside_mean_ratio": float("nan"),
+        "top10_inside_bbox_ratio": float("nan"),
+    }
+
+    if heatmap.size == 0:
+        return nan_metrics, ["empty_heatmap"]
+
     hm = heatmap.astype(np.float64)
+
+    if not np.isfinite(hm).all():
+        return nan_metrics, ["heatmap_contains_nan_or_inf"]
+
     inside = hm[mask]
     outside = hm[~mask]
 
+    obs: list[str] = []
     total_sum = float(hm.sum())
+    if abs(total_sum) < EPS_SUM:
+        return nan_metrics, ["near_zero_total_activation"]
+
+    # 1) activation_inside_bbox_ratio
     inside_sum = float(inside.sum())
+    raw_act = inside_sum / total_sum
+    activation_inside_bbox_ratio = max(0.0, min(1.0, raw_act))
+    if abs(raw_act - activation_inside_bbox_ratio) > 1e-6:
+        obs.append("activation_ratio_clamped")
 
-    if total_sum > 0:
-        activation_inside_bbox_ratio = inside_sum / total_sum
+    # 2) inside_outside_mean_ratio
+    if inside.size == 0:
+        inside_outside_mean_ratio = float("nan")
+        obs.append("no_inside_pixels")
+    elif outside.size == 0:
+        inside_outside_mean_ratio = float("nan")
+        obs.append("no_outside_pixels")
     else:
-        activation_inside_bbox_ratio = float("nan")
+        mean_inside = float(inside.mean())
+        mean_outside = float(outside.mean())
+        if not (np.isfinite(mean_inside) and np.isfinite(mean_outside)):
+            inside_outside_mean_ratio = float("nan")
+            obs.append("non_finite_means")
+        elif mean_outside <= 0:
+            inside_outside_mean_ratio = float("nan")
+            obs.append("non_positive_outside_mean")
+        else:
+            scale = max(abs(mean_inside), abs(mean_outside))
+            eps_mean = max(EPS_MEAN_FLOOR, EPS_MEAN_REL * scale)
+            if abs(mean_outside) < eps_mean:
+                inside_outside_mean_ratio = float("nan")
+                obs.append("near_zero_outside_mean")
+            else:
+                ratio = mean_inside / mean_outside
+                if not np.isfinite(ratio) or ratio > MAX_RATIO:
+                    inside_outside_mean_ratio = float("nan")
+                    obs.append("ratio_above_cap")
+                else:
+                    inside_outside_mean_ratio = ratio
 
-    mean_inside = float(inside.mean()) if inside.size > 0 else float("nan")
-    mean_outside = float(outside.mean()) if outside.size > 0 else float("nan")
-    if outside.size == 0 or mean_outside == 0.0:
-        inside_outside_mean_ratio = (
-            float("inf") if mean_inside and mean_inside > 0 else float("nan")
-        )
-    else:
-        inside_outside_mean_ratio = mean_inside / mean_outside
-
+    # 3) top10_inside_bbox_ratio
     n_pixels = hm.size
-    k = max(1, int(round(n_pixels * topk_pct / 100.0)))
-    flat = hm.flatten()
-    top_idx = np.argpartition(flat, -k)[-k:]
-    top_flat = np.zeros_like(flat, dtype=bool)
-    top_flat[top_idx] = True
-    top_mask = top_flat.reshape(hm.shape)
-    inside_top = int((top_mask & mask).sum())
-    top10_inside_bbox_ratio = inside_top / k
+    if n_pixels < 10:
+        top10_inside_bbox_ratio = float("nan")
+        obs.append("heatmap_too_small_for_topk")
+    else:
+        flat = hm.flatten()
+        # Heatmap uniforme: argpartition deviene arbitrario; usamos el
+        # area cubierta por la mascara como proxy honesto.
+        if float(flat.max() - flat.min()) <= EPS_SUM:
+            inside_pixels = int(mask.sum())
+            top10_inside_bbox_ratio = inside_pixels / float(n_pixels)
+            top10_inside_bbox_ratio = max(0.0, min(1.0, top10_inside_bbox_ratio))
+            obs.append("top10_uniform_heatmap_used_area_proxy")
+        else:
+            k = max(1, int(round(n_pixels * topk_pct / 100.0)))
+            top_idx = np.argpartition(flat, -k)[-k:]
+            top_flat = np.zeros_like(flat, dtype=bool)
+            top_flat[top_idx] = True
+            top_mask = top_flat.reshape(hm.shape)
+            inside_top = int((top_mask & mask).sum())
+            raw_top = inside_top / float(k)
+            top10_inside_bbox_ratio = max(0.0, min(1.0, raw_top))
 
     return {
         "activation_inside_bbox_ratio": activation_inside_bbox_ratio,
         "inside_outside_mean_ratio": inside_outside_mean_ratio,
         "top10_inside_bbox_ratio": top10_inside_bbox_ratio,
-    }
+    }, obs
 
 
 # ---------------------------------------------------------------------------
@@ -271,10 +360,11 @@ def _process_cam_json(json_path, payload, npy_by_stem, classes, topk_pct, mask_m
         return []
     h, w = heatmap.shape
 
-    img_h = metrics_j.get("image_height", h)
-    img_w = metrics_j.get("image_width", w)
-    if (img_h, img_w) != (h, w):
-        obs.append(f"image shape ({img_h}x{img_w}) != heatmap shape ({h}x{w})")
+    # deletion_score si lo persistio el pipeline; si no, NaN + observacion.
+    cam_deletion = metrics_j.get("deletion_score")
+    if cam_deletion is None:
+        cam_deletion = float("nan")
+        obs.append("deletion_not_applicable")
 
     row = {
         "frame": frame,
@@ -286,6 +376,7 @@ def _process_cam_json(json_path, payload, npy_by_stem, classes, topk_pct, mask_m
         "activation_inside_bbox_ratio": float("nan"),
         "inside_outside_mean_ratio": float("nan"),
         "top10_inside_bbox_ratio": float("nan"),
+        "deletion_score": cam_deletion,
         "execution_time_seconds": _get_exec_time(payload, "cam"),
         "n_bboxes_used": 0,
         "n_detections_total": len(detections_all),
@@ -295,6 +386,15 @@ def _process_cam_json(json_path, payload, npy_by_stem, classes, topk_pct, mask_m
         "json_file": json_path.name,
     }
 
+    img_h = metrics_j.get("image_height", h)
+    img_w = metrics_j.get("image_width", w)
+    if (img_h, img_w) != (h, w):
+        obs.append(
+            f"heatmap_image_shape_mismatch (image={img_h}x{img_w} heatmap={h}x{w})"
+        )
+        row["observations"] = "; ".join(obs)
+        return [row]
+
     relevant = [det for det in detections_all if det.get("class_name") in classes]
     if not relevant:
         obs.append(f"no bboxes para classes={sorted(classes)}")
@@ -302,14 +402,17 @@ def _process_cam_json(json_path, payload, npy_by_stem, classes, topk_pct, mask_m
         return [row]
 
     bboxes = [det["bbox"] for det in relevant if det.get("bbox") is not None]
-    mask, n_used = _build_bbox_mask(bboxes, (h, w))
+    mask, n_used, mask_obs = _build_bbox_mask(bboxes, (h, w))
+    obs.extend(mask_obs)
     row["n_bboxes_used"] = n_used
     if n_used == 0:
         obs.append("todas las bbox se clipan a area 0")
         row["observations"] = "; ".join(obs)
         return [row]
 
-    row.update(_compute_metrics(heatmap, mask, topk_pct))
+    metrics_dict, metric_obs = _compute_metrics(heatmap, mask, topk_pct)
+    row.update(metrics_dict)
+    obs.extend(metric_obs)
     row["observations"] = "; ".join(obs)
     return [row]
 
@@ -355,9 +458,17 @@ def _process_drise_json(json_path, payload, npy_items, classes, topk_pct, mask_m
         npy_stem = det.get("npy_stem")
         candidates = _find_drise_npy_candidates(json_path.stem, cid, npy_items, npy_stem=npy_stem)
 
-        obs = ["no execution_time_seconds in drise json"]
+        obs = ["missing_execution_time"]
         if eff_mode == "target":
             obs.append("mask_mode=target_detection_only")
+
+        # deletion_score si el JSON lo persistio (no es el caso por defecto).
+        drise_deletion = det.get("deletion_score")
+        if drise_deletion is None:
+            drise_deletion = payload.get("deletion_score")
+        if drise_deletion is None:
+            drise_deletion = float("nan")
+            obs.append("deletion_not_applicable")
 
         base = {
             "frame": frame,
@@ -369,6 +480,7 @@ def _process_drise_json(json_path, payload, npy_items, classes, topk_pct, mask_m
             "activation_inside_bbox_ratio": float("nan"),
             "inside_outside_mean_ratio": float("nan"),
             "top10_inside_bbox_ratio": float("nan"),
+            "deletion_score": drise_deletion,
             "execution_time_seconds": float("nan"),
             "n_bboxes_used": 0,
             "n_detections_total": len(detections_all),
@@ -410,13 +522,17 @@ def _process_drise_json(json_path, payload, npy_items, classes, topk_pct, mask_m
         h, w = heatmap.shape
 
         # Auto-check coord mismatch: si el bbox sale de la shape del heatmap,
-        # es que estan en sistemas distintos. Solo aviso, no aborta.
+        # bbox y heatmap estan en sistemas de coords distintos. En ese caso
+        # las metricas localizadas no son fiables: NaN + observacion.
         if bbox is not None and len(bbox) == 4:
             x1, y1, x2, y2 = bbox
             if max(x2, y2) > max(h, w) * 1.01 or min(x1, y1) < -1.0:
                 obs.append(
-                    f"WARN drise coord mismatch? npy_shape={h}x{w} bbox={[round(value, 2) for value in bbox]}"
+                    f"heatmap_image_shape_mismatch (npy_shape={h}x{w} bbox={[round(value, 2) for value in bbox]})"
                 )
+                base["observations"] = "; ".join(obs)
+                rows.append(base)
+                continue
 
         if eff_mode == "target":
             bboxes = [bbox] if bbox is not None else []
@@ -431,7 +547,8 @@ def _process_drise_json(json_path, payload, npy_items, classes, topk_pct, mask_m
             rows.append(base)
             continue
 
-        mask, n_used = _build_bbox_mask(bboxes, (h, w))
+        mask, n_used, mask_obs = _build_bbox_mask(bboxes, (h, w))
+        obs.extend(mask_obs)
         base["n_bboxes_used"] = n_used
         if n_used == 0:
             obs.append("todas las bbox se clipan a area 0")
@@ -439,7 +556,9 @@ def _process_drise_json(json_path, payload, npy_items, classes, topk_pct, mask_m
             rows.append(base)
             continue
 
-        base.update(_compute_metrics(heatmap, mask, topk_pct))
+        metrics_dict, metric_obs = _compute_metrics(heatmap, mask, topk_pct)
+        base.update(metrics_dict)
+        obs.extend(metric_obs)
         base["observations"] = "; ".join(obs)
         rows.append(base)
 

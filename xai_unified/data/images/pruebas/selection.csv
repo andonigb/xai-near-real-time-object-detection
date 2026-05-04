@@ -1,0 +1,11 @@
+dataset_origen,frame_name_original,frame_name_copiado,cluster_asignado,distancia_al_centroide,ruta_origen,ruta_destino
+selected_dataset_1,ds1_frame_29.jpg,ds1_frame_29.jpg,0,4.900947,data/images/selected_dataset_1/ds1_frame_29.jpg,data/images/pruebas/ds1_frame_29.jpg
+selected_dataset_1,ds1_frame_35.jpg,ds1_frame_35.jpg,1,5.578933,data/images/selected_dataset_1/ds1_frame_35.jpg,data/images/pruebas/ds1_frame_35.jpg
+selected_dataset_1,ds1_frame_24.jpg,ds1_frame_24.jpg,2,4.781448,data/images/selected_dataset_1/ds1_frame_24.jpg,data/images/pruebas/ds1_frame_24.jpg
+selected_dataset_1,ds1_frame_58.jpg,ds1_frame_58.jpg,3,7.237645,data/images/selected_dataset_1/ds1_frame_58.jpg,data/images/pruebas/ds1_frame_58.jpg
+selected_dataset_1,ds1_frame_15.jpg,ds1_frame_15.jpg,4,5.520703,data/images/selected_dataset_1/ds1_frame_15.jpg,data/images/pruebas/ds1_frame_15.jpg
+selected_dataset_2,ds2_frame_7.jpg,ds2_frame_7.jpg,0,5.656581,data/images/selected_dataset_2/ds2_frame_7.jpg,data/images/pruebas/ds2_frame_7.jpg
+selected_dataset_2,ds2_frame_14.jpg,ds2_frame_14.jpg,1,7.073504,data/images/selected_dataset_2/ds2_frame_14.jpg,data/images/pruebas/ds2_frame_14.jpg
+selected_dataset_2,ds2_frame_72.jpg,ds2_frame_72.jpg,2,6.485102,data/images/selected_dataset_2/ds2_frame_72.jpg,data/images/pruebas/ds2_frame_72.jpg
+selected_dataset_2,ds2_frame_25.jpg,ds2_frame_25.jpg,3,6.728931,data/images/selected_dataset_2/ds2_frame_25.jpg,data/images/pruebas/ds2_frame_25.jpg
+selected_dataset_2,ds2_frame_38.jpg,ds2_frame_38.jpg,4,6.511339,data/images/selected_dataset_2/ds2_frame_38.jpg,data/images/pruebas/ds2_frame_38.jpg

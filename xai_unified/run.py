@@ -172,6 +172,192 @@ def _apply_class_policy(items):
     return kept
 
 
+def _build_cam_input_tensor(image_path: Path, device):
+    """Reproduce el preprocesado de YOLOv8_Explainer.explain_image para que
+    el tensor sea consistente con el grayscale_cam (misma shape H x W tras
+    letterbox)."""
+    import cv2
+    import numpy as _np
+    import torch as _torch
+
+    # Importes locales para no exigir el modulo si no se usa deletion.
+    sys.path.insert(0, str(src_dir_global))
+    from gradcampp.YOLOv8_Explainer.utils import letterbox  # noqa: E402
+
+    img = cv2.imread(str(image_path))
+    img = letterbox(img)[0]
+    img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    img = _np.float32(img) / 255.0
+    tensor = (
+        _torch.from_numpy(_np.transpose(img, axes=[2, 0, 1]))
+        .unsqueeze(0)
+        .to(device)
+    )
+    return tensor
+
+
+def _compute_cam_deletion(cam, image_path: Path, grayscale_cam, target_class_ids,
+                          detections, deletion_steps: int, deletion_fill: str,
+                          device, weights_path: Path) -> dict:
+    """Calcula deletion (CausalMetric) por clase objetivo detectada y agrega.
+
+    No usa el fallback aleatorio para heatmaps todo cero (allow_random_if_zero=False).
+    Devuelve un dict listo para insertar en el JSON CAM como 'deletion_metrics'.
+    """
+    import numpy as _np
+    import torch as _torch
+
+    from drise.metrics.deletion import CausalMetric, ZeroExplanationError
+
+    out = {
+        "status": "not_computed",
+        "mode": "del",
+        "aggregation": "mean_over_target_classes",
+        "target_classes": sorted(int(c) for c in target_class_ids),
+        "computed_classes": [],
+        "score_definition": "max_confidence_per_target_class",
+        "bbox_filtering": False,
+        "deletion_steps_requested": int(deletion_steps),
+        "deletion_fill": deletion_fill,
+        "per_class": {},
+        "computed_at": datetime.now().isoformat(timespec="seconds"),
+    }
+
+    if grayscale_cam is None or _np.size(grayscale_cam) == 0:
+        out["reason"] = "empty_heatmap"
+        return out
+    if not _np.isfinite(grayscale_cam).all():
+        out["reason"] = "heatmap_contains_nan_or_inf"
+        return out
+    if _np.all(grayscale_cam == 0):
+        out["reason"] = "zero_heatmap"
+        return out
+
+    # Clases objetivo realmente detectadas
+    detected_class_ids = sorted({
+        int(d["class_id"]) for d in detections
+        if int(d.get("class_id", -1)) in set(int(c) for c in target_class_ids)
+    })
+    if not detected_class_ids:
+        out["reason"] = "no_target_class_detected"
+        return out
+
+    try:
+        tensor = _build_cam_input_tensor(image_path, device)
+    except Exception as exc:
+        out["reason"] = f"image_tensor_error:{type(exc).__name__}"
+        return out
+
+    _, _, h_t, w_t = tensor.shape
+    h_e, w_e = grayscale_cam.shape[-2], grayscale_cam.shape[-1]
+    if (h_t, w_t) != (h_e, w_e):
+        out["reason"] = f"shape_mismatch tensor={h_t}x{w_t} heatmap={h_e}x{w_e}"
+        return out
+
+    out["step_pixels"] = max(1, (h_t * w_t) // max(1, int(deletion_steps)))
+
+    # Substrate function segun deletion_fill
+    if deletion_fill == "mean":
+        def substrate_fn(x):
+            return _torch.zeros_like(x) + x.mean(dim=(2, 3), keepdim=True)
+    else:
+        substrate_fn = _torch.zeros_like
+
+    # CausalMetric necesita un wrapper que acepte (tensor, verbose=False) y
+    # devuelva Results de ultralytics. cam.model es el BaseModel de bajo nivel
+    # cargado por YOLOv8_Explainer y no expone esa API; usamos YOLO() del
+    # paquete ultralytics, igual que hace D-RISE en multiple_metrics.py.
+    from ultralytics import YOLO
+    yolo_for_deletion = YOLO(str(weights_path))
+    yolo_for_deletion.to(device)
+
+    metric = CausalMetric(
+        height=h_t, width=w_t,
+        model=yolo_for_deletion, mode='del',
+        step=out["step_pixels"],
+        device=str(device),
+        substrate_fn=substrate_fn,
+    )
+
+    from drise.metrics.utils import auc as _auc
+
+    per_class_scores = []
+    for cid in detected_class_ids:
+        entry = {
+            "class_name": next(
+                (d.get("class_name") for d in detections if int(d.get("class_id", -1)) == cid),
+                str(cid),
+            ),
+            "status": "not_computed",
+        }
+        try:
+            scores, auc_raw = metric.single_run(
+                img_tensor=tensor,
+                explanation=_np.asarray(grayscale_cam),
+                target_class_index=cid,
+                verbose=0,
+                target_bbox=None,
+                allow_random_if_zero=False,
+            )
+        except ZeroExplanationError:
+            entry["status"] = "not_computed"
+            entry["reason"] = "zero_heatmap"
+            out["per_class"][str(cid)] = entry
+            continue
+        except Exception as exc:
+            entry["status"] = "not_computed"
+            entry["reason"] = f"deletion_error:{type(exc).__name__}"
+            out["per_class"][str(cid)] = entry
+            continue
+
+        scores = _np.asarray(scores, dtype=_np.float64)
+        initial = float(scores[0]) if scores.size > 0 else 0.0
+        final = float(scores[-1]) if scores.size > 0 else 0.0
+        if initial <= 0.0:
+            entry["status"] = "not_computed"
+            entry["reason"] = "zero_initial_score"
+            entry["initial_score"] = initial
+            entry["final_score"] = final
+            entry["curve_raw"] = [float(v) for v in scores.tolist()]
+            entry["auc_raw"] = float(auc_raw) if _np.isfinite(auc_raw) else None
+            out["per_class"][str(cid)] = entry
+            continue
+
+        curve_norm = scores / initial
+        deletion_auc = float(_auc(curve_norm))
+        entry.update({
+            "status": "computed",
+            "initial_score": initial,
+            "final_score": final,
+            "curve_raw": [float(v) for v in scores.tolist()],
+            "curve_normalized": [float(v) for v in curve_norm.tolist()],
+            "auc_raw": float(auc_raw),
+            "deletion_auc": deletion_auc,
+            "deletion_score": deletion_auc,
+        })
+        out["per_class"][str(cid)] = entry
+        per_class_scores.append(deletion_auc)
+
+    if per_class_scores:
+        agg = float(_np.mean(per_class_scores))
+        out["status"] = "computed"
+        out["computed_classes"] = sorted(
+            int(k) for k, v in out["per_class"].items() if v.get("status") == "computed"
+        )
+        out["deletion_score"] = agg
+        out["deletion_auc"] = agg
+    else:
+        out["deletion_score"] = None
+        out["deletion_auc"] = None
+        out.setdefault("reason", "no_class_could_be_computed")
+
+    return out
+
+
+# Cache del src_dir para los helpers de deletion.
+src_dir_global: Path = Path(__file__).resolve().parent / "src"
+
+
 def _run_gradcampp(args: argparse.Namespace, src_dir: Path) -> None:
     from gradcampp.YOLOv8_Explainer import yolov8_heatmap
 
@@ -294,21 +480,50 @@ def _run_gradcampp(args: argparse.Namespace, src_dir: Path) -> None:
         else:
             heatmap_stats = {"execution_time_seconds": round(execution_time, 4)}
 
-        _write_json(
-            metrics_path,
-            {
-                "created_at": timestamp,
-                "weights": str(weights),
-                "input": str(image_path),
-                "heatmap_image": str(heatmap_path),
-                "bounding_boxes_image": str(bbox_path),
-                "combined_image": str(combined_path),
-                "arrays_path": str(arrays_path),
-                "config": result["config"],
-                "metrics": result["metrics"],
-                "heatmap_stats": heatmap_stats,
-            },
-        )
+        deletion_metrics = None
+        deletion_score_root = None
+        if args.compute_deletion:
+            target_ids = (
+                {int(c.strip()) for c in args.classes.split(",") if c.strip()}
+                if args.classes else {0, 2, 16}
+            )
+            try:
+                deletion_metrics = _compute_cam_deletion(
+                    cam=cam,
+                    image_path=image_path,
+                    grayscale_cam=grayscale,
+                    target_class_ids=target_ids,
+                    detections=dets,
+                    deletion_steps=args.deletion_steps,
+                    deletion_fill=args.deletion_fill,
+                    device=device,
+                    weights_path=weights,
+                )
+                if deletion_metrics.get("status") == "computed":
+                    deletion_score_root = deletion_metrics.get("deletion_score")
+            except Exception as exc:
+                deletion_metrics = {
+                    "status": "not_computed",
+                    "reason": f"unexpected_error:{type(exc).__name__}",
+                }
+
+        json_payload = {
+            "created_at": timestamp,
+            "weights": str(weights),
+            "input": str(image_path),
+            "heatmap_image": str(heatmap_path),
+            "bounding_boxes_image": str(bbox_path),
+            "combined_image": str(combined_path),
+            "arrays_path": str(arrays_path),
+            "config": result["config"],
+            "metrics": result["metrics"],
+            "heatmap_stats": heatmap_stats,
+        }
+        if deletion_metrics is not None:
+            json_payload["deletion_metrics"] = deletion_metrics
+            json_payload["deletion_score"] = deletion_score_root
+
+        _write_json(metrics_path, json_payload)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -354,6 +569,14 @@ def _build_parser() -> argparse.ArgumentParser:
                         help="Comma-separated COCO class IDs to show in combined, e.g. 0,16")
     parser.add_argument("--max-det", dest="max_det", type=int, default=None,
                         help="Max detections drawn in combined (highest confidence first)")
+    # Deletion (CAM only)
+    parser.add_argument("--compute-deletion", dest="compute_deletion", action="store_true",
+                        help="Compute deletion AUC per target class on CAM and persist in JSON.")
+    parser.add_argument("--deletion-steps", dest="deletion_steps", type=int, default=10,
+                        help="Approx. number of deletion steps (covers 0..100%% of pixels).")
+    parser.add_argument("--deletion-fill", dest="deletion_fill",
+                        choices=["zero", "mean"], default="zero",
+                        help="Pixel substrate for deletion: zero (black) or per-channel mean.")
 
     return parser
 

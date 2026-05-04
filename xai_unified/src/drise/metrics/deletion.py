@@ -8,6 +8,15 @@ from drise.metrics.utils import gkern, auc, minimal_subset, calculate_iou
 
 # based on: https://github.com/eclique/RISE
 
+
+class ZeroExplanationError(RuntimeError):
+    """Heatmap todo cero. Solo se lanza si allow_random_if_zero=False.
+
+    El comportamiento por defecto sigue siendo el historico (rellenar con
+    ruido aleatorio) para no romper a los callers existentes (D-RISE).
+    """
+
+
 class CausalMetric():
 
     def __init__(self, height, width, model, mode, step, device='cpu', substrate_fn=None):
@@ -17,20 +26,22 @@ class CausalMetric():
             model (nn.Module): Black-box model being explained.
             mode (str): 'del' or 'ins'.
             step (int): number of pixels modified per one iteration.
-            substrate_fn (func): a mapping from old pixels to new pixels.
+            substrate_fn (func): optional override. If None, defaults to
+                torch.zeros_like for 'del' and gaussian blur for 'ins'.
         """
         assert mode in ['del', 'ins']
         self.height = height
         self.width = width
-        
+
         self.total_pixels = height*width
-        
+
         self.model = model
         self.step = step
         self.mode = mode
-        
-        # set metric
-        if self.mode == 'del':
+
+        if substrate_fn is not None:
+            self.substrate_fn = substrate_fn
+        elif self.mode == 'del':
             self.substrate_fn = torch.zeros_like
         elif self.mode == 'ins':
             klen = 11
@@ -38,8 +49,6 @@ class CausalMetric():
             kern = gkern(klen, ksig).to(device)
             blur = lambda x: nn.functional.conv2d(x, kern, padding=klen//2)
             self.substrate_fn = blur
-            
-        # self.substrate_fn = substrate_fn # torch.zeros_like or blur
 
     def plotDeletionCurve(self, img_np, i, n_steps, scores, ylabel, title, save_to=None):
         # ploting function
@@ -64,7 +73,7 @@ class CausalMetric():
         else:
             plt.show()
 
-    def single_run(self, img_tensor, explanation, target_class_index, verbose=0, target_bbox=None, save_to=None):
+    def single_run(self, img_tensor, explanation, target_class_index, verbose=0, target_bbox=None, save_to=None, allow_random_if_zero=True):
         r"""Run metric on one image-saliency pair.
 
         Args:
@@ -95,6 +104,10 @@ class CausalMetric():
 
         # Check if the explanation is full of zeros
         if np.all(explanation == 0):
+            if not allow_random_if_zero:
+                raise ZeroExplanationError(
+                    "explanation is full of zeros and allow_random_if_zero=False"
+                )
             print("Explanation is full of zeros. Selecting pixels randomly.")
             # fill the explanation with random values, and then sort by them
             explanation = np.random.rand(*explanation.shape)

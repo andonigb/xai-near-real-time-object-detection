@@ -83,8 +83,8 @@ def _run_cmd(cmd: list[str]) -> tuple[int, float]:
     return proc.returncode, elapsed
 
 
-def _debug_drise_outputs() -> None:
-    print("\n[DEBUG results/drise]")
+def _debug_drise_outputs(results_subdir: str = "drise") -> None:
+    print(f"\n[DEBUG results/{results_subdir}]")
 
     for sub in [
         "heatmaps",
@@ -95,7 +95,7 @@ def _debug_drise_outputs() -> None:
         "unified_jpg",
         "cache",
     ]:
-        p = RESULTS / "drise" / sub
+        p = RESULTS / results_subdir / sub
 
         if not p.exists():
             print(f" - {sub}: NO EXISTE")
@@ -105,15 +105,15 @@ def _debug_drise_outputs() -> None:
         print(f" - {sub}: {len(files)} archivos")
 
         for f in files[:10]:
-            print(f"     {f.relative_to(RESULTS / 'drise')}")
+            print(f"     {f.relative_to(RESULTS / results_subdir)}")
 
 
-def _run_drise(args: argparse.Namespace, src_dir: Path) -> None:
+def _run_drise(args: argparse.Namespace, src_dir: Path, results_subdir: str = "drise") -> None:
     script = src_dir / "drise" / "scripts" / "drise_yolov8_alldetections.py"
     data_dir = Path(args.input) if args.input else (_ROOT / "data" / "images" / "use_case")
     data_dir_arg = str(data_dir) + (os.sep if data_dir.is_dir() else "")
     model_path = Path(args.weights) if args.weights else (_ROOT / "data" / "images" / "use_case" / "models" / "best.pt")
-    output_dirs = _prepare_output_dirs(_ROOT / "results" / "drise")
+    output_dirs = _prepare_output_dirs(_ROOT / "results" / results_subdir)
     mask_dir = output_dirs["root"] / "cache" / "masks"
     mask_dir.mkdir(parents=True, exist_ok=True)
 
@@ -149,7 +149,7 @@ def _run_drise(args: argparse.Namespace, src_dir: Path) -> None:
 
     rc, elapsed = _run_cmd(cmd)
 
-    _debug_drise_outputs()
+    _debug_drise_outputs(results_subdir)
 
     if rc != 0:
         print(f" [ERROR] returncode={rc}. No se guarda en Drive.")
@@ -528,7 +528,7 @@ def _run_gradcampp(args: argparse.Namespace, src_dir: Path) -> None:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Unified XAI runner")
-    parser.add_argument("--method", choices=["drise", "gradcampp"], required=True)
+    parser.add_argument("--method", choices=["drise", "gradcampp", "mfpp"], required=True)
 
     parser.add_argument("--input", default=None, help="Input image or folder")
     parser.add_argument("--weights", default=None, help="Model weights path")
@@ -588,6 +588,9 @@ def main() -> None:
 
     if args.method == "drise":
         _run_drise(args, src_dir)
+    elif args.method == "mfpp":
+        args.mask_type = "mfpp"
+        _run_drise(args, src_dir, results_subdir="mfpp")
     else:
         _run_gradcampp(args, src_dir)
 
